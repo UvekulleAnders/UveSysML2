@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Window
     x:Class="UveSysML2.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -10,6 +10,69 @@
     Title="UveSysML2">
 
     <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
+        <CommandBar Grid.Row="0">
+            <AppBarButton x:Name="NewButton" Label="New" Click="OnNewClicked" />
+            <AppBarButton x:Name="OpenButton" Label="Open" Click="OnOpenClicked" />
+            <AppBarButton x:Name="SaveButton" Label="Save" Click="OnSaveClicked" />
+            <AppBarButton x:Name="SaveAsButton" Label="Save As" Click="OnSaveAsClicked" />
+            <AppBarButton x:Name="SaveViewButton" Label="Save View" Click="OnSaveViewClicked" />
+        </CommandBar>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="240" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="260" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Padding="12" BorderBrush="#FFD6D6D6" BorderThickness="0,0,1,0">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="Model Explorer" FontSize="18" FontWeight="SemiBold" />
+                    <ListView x:Name="ModelExplorer" SelectionMode="Single" SelectionChanged="OnExplorerSelectionChanged" />
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="1" Background="#FFF6F8FA">
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                    <Canvas x:Name="DiagramCanvas" Width="1600" Height="1100" Background="Transparent" />
+                </ScrollViewer>
+            </Border>
+
+            <Border Grid.Column="2" BorderBrush="#FFD6D6D6" BorderThickness="1,0,0,0">
+                <TabView x:Name="RightPaneTabs">
+                    <TabViewItem Header="Toolbox">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <Border Padding="12">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="Structure" FontWeight="SemiBold" />
+                                    <Button x:Name="AddPartButton" Content="Add Part (type + usage)" HorizontalAlignment="Stretch" Click="OnAddPartClicked" />
+                                    <TextBlock Text="Behavior" FontWeight="SemiBold" Margin="0,12,0,0" />
+                                    <Button x:Name="AddActionFlowButton" Content="Add Action Flow (2 steps)" HorizontalAlignment="Stretch" Click="OnAddActionFlowClicked" />
+                                    <Button x:Name="AddActionParameterButton" Content="Add Input Parameter" HorizontalAlignment="Stretch" Click="OnAddActionParameterClicked" />
+                                    <TextBlock Text="Drag diagram elements to arrange them. Layout is saved separately from the SysML source." TextWrapping="Wrap" Margin="0,12,0,0" />
+                                </StackPanel>
+                            </Border>
+                        </ScrollViewer>
+                    </TabViewItem>
+                    <TabViewItem Header="Properties">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="PropertiesPanel" Spacing="8" Margin="12">
+                                <TextBlock Text="Select a model element to inspect its properties." TextWrapping="Wrap" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabViewItem>
+                </TabView>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="2" Padding="8,4" BorderBrush="#FFD6D6D6" BorderThickness="0,1,0,0">
+            <TextBlock x:Name="StatusText" Text="Open a .sysml file or create a new model." TextWrapping="Wrap" />
+        </Border>
     </Grid>
 </Window>

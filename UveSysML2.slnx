@@ -4,7 +4,7 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Project Path="UveSysML2.vcxproj">
+  <Project Path="UveSysML2.vcxproj" Id="6e6daf16-0d47-46f6-bd25-3f2135f1edaf">
     <Deploy />
   </Project>
 </Solution>

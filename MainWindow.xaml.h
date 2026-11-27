@@ -1,19 +1,50 @@
-#pragma once
+﻿#pragma once
 
 #include "MainWindow.g.h"
+#include "SysMLModel.h"
+#include "ViewLayout.h"
+#include <winrt/Microsoft.UI.Xaml.Controls.h>
 
 namespace winrt::UveSysML2::implementation
 {
     struct MainWindow : MainWindowT<MainWindow>
     {
-        MainWindow()
-        {
-            // Xaml objects should not call InitializeComponent during construction.
-            // See https://github.com/microsoft/cppwinrt/tree/master/nuget#initializecomponent
-        }
+        MainWindow();
+
+        void OnNewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnOpenClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnSaveClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnSaveAsClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnSaveViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddPartClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddActionFlowClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddActionParameterClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnExplorerSelectionChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
 
         int32_t MyProperty();
         void MyProperty(int32_t value);
+
+    private:
+        void RenderModel();
+        void RenderProperties();
+        void SelectElement(std::wstring const& elementId);
+        void ApplyPropertyEdit(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value);
+        bool SaveModel(bool saveAs);
+        bool SaveView();
+        void SetStatus(std::wstring const& text);
+
+        uve::SysMLModel m_model;
+        uve::ViewLayout m_layout;
+        Microsoft::UI::Xaml::FrameworkElement m_draggedElement{ nullptr };
+        std::wstring m_draggedElementId;
+        std::wstring m_selectedElementId;
+        double m_dragPointerStartX{};
+        double m_dragPointerStartY{};
+        double m_dragElementStartX{};
+        double m_dragElementStartY{};
+        bool m_isDragging{};
+        bool m_isDirty{};
+        bool m_isUpdatingUI{};
     };
 }
 
