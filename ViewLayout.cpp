@@ -36,22 +36,38 @@ namespace
 		result.replace_extension(L".uveviews.json");
 		return result;
 	}
+
+	bool SamePath(std::filesystem::path const& first, std::filesystem::path const& second)
+	{
+		std::error_code error;
+		if (std::filesystem::exists(first, error) && !error && std::filesystem::exists(second, error) && !error)
+			return std::filesystem::equivalent(first, second, error) && !error;
+		return std::filesystem::absolute(first).lexically_normal() == std::filesystem::absolute(second).lexically_normal();
+	}
 }
 
 namespace uve
 {
-	bool ViewLayout::Load(std::filesystem::path const& modelPath, std::wstring& error)
+	bool ViewLayout::Load(std::filesystem::path const& modelPath, std::wstring& error,
+		std::vector<std::pair<std::wstring, std::wstring>> const& legacyElementIds)
 	{
-		Clear();
-		if (modelPath.empty()) return true;
+		if (modelPath.empty())
+		{
+			Clear();
+			return true;
+		}
 		auto const path = SidecarPath(modelPath);
-		if (!std::filesystem::exists(path)) return true;
+		if (!std::filesystem::exists(path))
+		{
+			Clear();
+			return true;
+		}
 		try
 		{
 			std::ifstream input(path, std::ios::binary);
 			if (!input)
 			{
-				m_canSave = false;
+				m_protectedPath = path;
 				error = L"Could not open the view layout file.";
 				return false;
 			}
@@ -61,7 +77,7 @@ namespace uve
 			if (version != 1 && version != 2)
 			{
 				error = L"Unsupported view layout version; the file will not be overwritten.";
-				m_canSave = false;
+				m_protectedPath = path;
 				return false;
 			}
 			decltype(m_views) views;
@@ -91,17 +107,19 @@ namespace uve
 			}
 			m_views = std::move(views);
 			m_activeView = std::move(activeView);
+			m_protectedPath.clear();
+			if (!legacyElementIds.empty()) RemapElementIds(legacyElementIds);
 			return true;
 		}
 		catch (winrt::hresult_error const& exception)
 		{
-			m_canSave = false;
+			m_protectedPath = path;
 			error = exception.message().c_str();
 			return false;
 		}
 		catch (std::exception const& exception)
 		{
-			m_canSave = false;
+			m_protectedPath = path;
 			error = winrt::to_hstring(exception.what()).c_str();
 			return false;
 		}
@@ -110,13 +128,24 @@ namespace uve
 	bool ViewLayout::Save(std::filesystem::path const& modelPath, std::wstring& error) const
 	{
 		if (modelPath.empty()) return true;
-		if (!m_canSave)
+		auto const path = SidecarPath(modelPath);
+		if (!m_protectedPath.empty() && SamePath(path, m_protectedPath))
 		{
 			error = L"The view layout could not be loaded and will not be overwritten.";
 			return false;
 		}
 		try
 		{
+			if (std::filesystem::exists(path))
+			{
+				ViewLayout existing;
+				std::wstring validationError;
+				if (!existing.Load(modelPath, validationError))
+				{
+					error = L"The existing view layout could not be loaded and will not be overwritten.";
+					return false;
+				}
+			}
 			using namespace winrt::Windows::Data::Json;
 			JsonObject root;
 			root.Insert(L"version", JsonValue::CreateNumberValue(2));
@@ -141,7 +170,7 @@ namespace uve
 			root.Insert(L"views", views);
 			auto const serialized = root.Stringify();
 			auto const bytes = EncodeUtf8(std::wstring(serialized.c_str()));
-			std::ofstream output(SidecarPath(modelPath), std::ios::binary | std::ios::trunc);
+			std::ofstream output(path, std::ios::binary | std::ios::trunc);
 			if (!output)
 			{
 				error = L"Could not create the view layout file.";
@@ -192,6 +221,7 @@ namespace uve
 	{
 		for (auto const& [oldId, newId] : idChanges)
 		{
+			if (oldId == newId) continue;
 			for (auto& [viewId, positions] : m_views)
 			{
 				auto const position = positions.find(oldId);
@@ -199,7 +229,7 @@ namespace uve
 				auto const destination = positions.find(newId);
 				if (destination != positions.end())
 				{
-					std::swap(position->second, destination->second);
+					positions.erase(position);
 				}
 				else
 				{
@@ -231,6 +261,6 @@ namespace uve
 	{
 		m_views.clear();
 		m_activeView.clear();
-		m_canSave = true;
+		m_protectedPath.clear();
 	}
 }

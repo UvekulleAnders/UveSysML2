@@ -14,6 +14,7 @@
 #include <cmath>
 #include <functional>
 #include <unordered_map>
+#include <vector>
 
 #pragma comment(lib, "Comdlg32.lib")
 
@@ -120,7 +121,56 @@ namespace winrt::UveSysML2::implementation
         m_model = std::move(loadedModel);
         m_layout.Clear();
         m_selectedElementId.clear();
-        if (!m_layout.Load(path, error))
+        auto const& elements = m_model.Elements();
+        std::vector<std::pair<std::wstring, std::wstring>> legacyCandidates;
+        for (auto const& element : elements)
+        {
+            auto parent = std::find_if(elements.begin(), elements.end(), [&element](uve::ModelElement const& candidate)
+                { return candidate.id == element.parentId; });
+            if (element.kind == uve::ModelElementKind::ActionParameter)
+            {
+                auto owner = parent;
+                while (owner != elements.end() && owner->kind != uve::ModelElementKind::ActionDefinition)
+                    owner = std::find_if(elements.begin(), elements.end(), [&owner](uve::ModelElement const& candidate)
+                        { return candidate.id == owner->parentId; });
+                if (owner == elements.end()) owner = parent;
+                if (owner != elements.end())
+                    legacyCandidates.emplace_back(L"action-parameter:" + owner->name + L"." + element.name, element.id);
+                continue;
+            }
+
+            if (element.kind != uve::ModelElementKind::ActionUsage &&
+                element.kind != uve::ModelElementKind::PartUsage &&
+                element.kind != uve::ModelElementKind::PartDefinition) continue;
+            bool nestedInActionUsage = false;
+            auto owner = parent;
+            while (owner != elements.end())
+            {
+                if (owner->kind == uve::ModelElementKind::ActionUsage) nestedInActionUsage = true;
+                if (owner->kind == uve::ModelElementKind::ActionDefinition) break;
+                owner = std::find_if(elements.begin(), elements.end(), [&owner](uve::ModelElement const& candidate)
+                    { return candidate.id == owner->parentId; });
+            }
+            if (!nestedInActionUsage || owner == elements.end()) continue;
+
+            std::wstring kind;
+            switch (element.kind)
+            {
+            case uve::ModelElementKind::ActionUsage: kind = L"action"; break;
+            case uve::ModelElementKind::PartUsage: kind = L"part"; break;
+            case uve::ModelElementKind::PartDefinition: kind = L"part-definition"; break;
+            default: continue;
+            }
+            legacyCandidates.emplace_back(kind + L":" + owner->qualifiedName + L"." + element.name, element.id);
+        }
+        std::vector<std::pair<std::wstring, std::wstring>> legacyElementIds;
+        for (auto const& candidate : legacyCandidates)
+        {
+            if (std::count_if(legacyCandidates.begin(), legacyCandidates.end(), [&candidate](auto const& other)
+                { return other.first == candidate.first; }) == 1 && candidate.first != candidate.second)
+                legacyElementIds.push_back(candidate);
+        }
+        if (!m_layout.Load(path, error, legacyElementIds))
         {
             SetStatus(L"Model opened; view layout could not be loaded: " + error);
         }

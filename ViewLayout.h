@@ -17,7 +17,8 @@ namespace uve
 	class ViewLayout
 	{
 	public:
-		bool Load(std::filesystem::path const& modelPath, std::wstring& error);
+		bool Load(std::filesystem::path const& modelPath, std::wstring& error,
+			std::vector<std::pair<std::wstring, std::wstring>> const& legacyElementIds = {});
 		bool Save(std::filesystem::path const& modelPath, std::wstring& error) const;
 		void SetActiveView(std::wstring const& viewId);
 		std::wstring const& ActiveView() const noexcept;
@@ -29,6 +30,6 @@ namespace uve
 	private:
 		std::unordered_map<std::wstring, std::unordered_map<std::wstring, ElementPosition>> m_views;
 		std::wstring m_activeView;
-		bool m_canSave{ true };
+		std::filesystem::path m_protectedPath;
 	};
 }

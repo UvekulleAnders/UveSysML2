@@ -167,6 +167,19 @@ namespace
 			"A view usage preceding the built-in package should still be recognized after reopening.");
 	}
 
+	void ViewDeclarationsRespectVisibility()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Library { private view def Hidden; protected viewpoint def PrivateVp; } "
+			L"package Client { private import Library::Hidden; }");
+		auto const& hidden = FindElement(model, uve::ModelElementKind::ViewDefinition, L"Hidden");
+		auto const& viewpoint = FindElement(model, uve::ModelElementKind::ViewpointDefinition, L"PrivateVp");
+		Require(hidden.visibility == L"private" && viewpoint.visibility == L"protected",
+			"View and viewpoint declarations should retain their visibility modifiers.");
+		Require(model.Imports().size() == 1 && !model.Imports().front().resolved,
+			"Private view definitions should not resolve through imports outside their package.");
+	}
+
 	void ViewRulesSeparateStructureAndBehaviour()
 	{
 		auto const& structural = uve::RulesFor(uve::ViewpointKind::StaticStructure);
@@ -212,6 +225,20 @@ namespace
 			{ return diagnostic.find(L"Unresolved relationship:") == 0; }) == 2, "Unresolved successions and flows should be reported.");
 	}
 
+	void NestedActionRelationshipsUseInnermostScope()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"action def Run { action nested { action source; action target; first source then target; } }");
+		auto const& nested = FindElement(model, uve::ModelElementKind::ActionUsage, L"nested");
+		auto const& source = FindElement(model, uve::ModelElementKind::ActionUsage, L"source");
+		auto const& target = FindElement(model, uve::ModelElementKind::ActionUsage, L"target");
+		Require(source.parentId == nested.id && target.parentId == nested.id, "Nested action usages should belong to the innermost action.");
+		Require(model.Flows().size() == 1 && model.Flows().front().fromId == source.id && model.Flows().front().toId == target.id,
+			"Relationship endpoints in a nested action should resolve to its child usages.");
+		Require(std::none_of(model.Diagnostics().begin(), model.Diagnostics().end(), [](std::wstring const& diagnostic)
+			{ return diagnostic.find(L"Unresolved relationship:") == 0; }), "A nested relationship should not produce an unresolved diagnostic.");
+	}
+
 	void ViewLayoutMigrationAndIsolation()
 	{
 		auto const dir = std::filesystem::temp_directory_path() / (L"UveViewTests-" + std::to_wstring(GetCurrentProcessId()));
@@ -247,19 +274,100 @@ namespace
 		collision.SetPosition(L"part:A", { 5, 0 });
 		collision.SetActiveView(L"view:Old");
 		collision.RemapElementIds({ { L"part:A", L"part:B" }, { L"view:Old", L"view:New" } });
-		Require(collision.ActiveView() == L"view:New" && collision.Position(L"part:B", 0).x == 3 &&
-			collision.Position(L"part:A", 0).x == 4, "Renames should preserve both active and colliding element positions.");
+		Require(collision.ActiveView() == L"view:New" && collision.Position(L"part:B", 0).x == 4,
+			"An existing destination position should be preserved during a rename.");
 		collision.SetActiveView(L"view:Old");
 		Require(collision.Position(L"part:B", 0).x == 5, "A colliding view layout should not be discarded.");
 		collision.SetActiveView(L"");
-		Require(collision.Position(L"part:B", 0).x == 1 && collision.Position(L"part:A", 0).x == 2,
-			"Element collisions should preserve positions in every view.");
+		Require(collision.Position(L"part:B", 0).x == 2 && collision.Position(L"part:A", 0).x == 48,
+			"Element collisions should preserve the existing destination in every view.");
 		{ std::ofstream file(sidecar, std::ios::trunc); file << R"({"version":999,"elements":[]})"; }
 		Require(!reloaded.Load(modelPath, error), "Unknown layout versions should be rejected.");
 		Require(!reloaded.Save(modelPath, error), "Unknown layout versions must not be overwritten.");
 		{ std::ifstream file(sidecar); std::string contents((std::istreambuf_iterator<char>(file)), {}); Require(contents.find("999") != std::string::npos, "Rejected layout must remain unchanged."); }
 		std::filesystem::remove(sidecar);
 		std::filesystem::remove(dir);
+	}
+
+	void ViewLayoutMigratesLegacyParameterIds()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveViewMigrationTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		{ std::ofstream file(sidecar); file << R"({"version":1,"elements":[{"id":"action-parameter:Run.input_1","x":17,"y":29}]})"; }
+		uve::ViewLayout layout;
+		std::wstring error;
+		Require(layout.Load(modelPath, error, { { L"action-parameter:Run.input_1", L"action-parameter:Demo.Run.input_1" } }),
+			"Version 1 parameter layout should load.");
+		Require(layout.Position(L"action-parameter:Demo.Run.input_1", 0).x == 17,
+			"Legacy parameter positions should migrate to qualified model IDs.");
+		std::filesystem::remove_all(dir);
+	}
+
+	void ViewLayoutMigratesNestedLegacyIdsInBothVersions()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveNestedViewMigrationTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		std::vector<std::pair<std::wstring, std::wstring>> const mappings{
+			{ L"action:Run.source", L"action:Run.nested.source" },
+			{ L"part:Run.component", L"part:Run.nested.component" },
+			{ L"part-definition:Run.Engine", L"part-definition:Run.nested.Engine" },
+			{ L"action-parameter:Run.input", L"action-parameter:Run.nested.input" },
+			{ L"part:Run.nested.stable", L"part:Run.nested.stable" }
+		};
+		auto verifyMigration = [&](std::string const& contents, bool version2)
+		{
+			{ std::ofstream file(sidecar, std::ios::trunc); file << contents; }
+			uve::ViewLayout layout;
+			std::wstring error;
+			Require(layout.Load(modelPath, error, mappings), "Legacy nested-element IDs should migrate.");
+			if (version2) Require(layout.ActiveView() == L"view:Main", "Version 2 active view should be preserved.");
+			Require(layout.Position(L"action:Run.nested.source", 0).x == 110,
+				"A saved destination position should not be replaced by its legacy position.");
+			Require(layout.Position(L"part:Run.nested.component", 0).x == 20,
+				"Legacy part-usage positions should migrate.");
+			Require(layout.Position(L"part-definition:Run.nested.Engine", 0).x == 30,
+				"Legacy part-definition positions should migrate.");
+			Require(layout.Position(L"action-parameter:Run.nested.input", 0).x == 50,
+				"Legacy action-parameter positions should migrate.");
+			Require(layout.Position(L"part:Run.nested.stable", 0).x == 40,
+				"Identity mappings should preserve their positions.");
+			Require(layout.Position(L"action:Run.source", 0).x == 48,
+				"Legacy IDs should no longer remain after migration.");
+		};
+
+		verifyMigration(R"({"version":1,"elements":[{"id":"action:Run.source","x":10,"y":1},{"id":"action:Run.nested.source","x":110,"y":2},{"id":"part:Run.component","x":20,"y":3},{"id":"part-definition:Run.Engine","x":30,"y":4},{"id":"action-parameter:Run.input","x":50,"y":6},{"id":"part:Run.nested.stable","x":40,"y":5}]})", false);
+		verifyMigration(R"({"version":2,"activeView":"view:Main","views":[{"id":"view:Main","elements":[{"id":"action:Run.source","x":10,"y":1},{"id":"action:Run.nested.source","x":110,"y":2},{"id":"part:Run.component","x":20,"y":3},{"id":"part-definition:Run.Engine","x":30,"y":4},{"id":"action-parameter:Run.input","x":50,"y":6},{"id":"part:Run.nested.stable","x":40,"y":5}]}]})", true);
+		std::filesystem::remove_all(dir);
+	}
+
+	void ViewLayoutProtectsOnlyRejectedSidecars()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveViewProtectionTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		uve::ViewLayout layout;
+		layout.SetPosition(L"part:A", { 11, 22 });
+		{ std::ofstream file(sidecar); file << R"({"version":999,"elements":[]})"; }
+		std::wstring error;
+		Require(!layout.Load(modelPath, error), "Unsupported sidecars should be rejected.");
+		Require(layout.Position(L"part:A", 0).x == 11, "Rejecting a sidecar should retain the current layout.");
+		Require(!layout.Save(modelPath, error), "The rejected sidecar must not be overwritten at its original path.");
+		auto const freshPath = dir / L"fresh.sysml";
+		Require(layout.Save(freshPath, error), "A rejected sidecar should not prevent saving to a fresh destination.");
+
+		auto const destinationPath = dir / L"destination.sysml";
+		auto const destinationSidecar = dir / L"destination.uveviews.json";
+		{ std::ofstream file(destinationSidecar); file << R"({"version":999,"elements":[]})"; }
+		uve::ViewLayout valid;
+		valid.SetPosition(L"part:B", { 33, 44 });
+		Require(!valid.Save(destinationPath, error), "An existing unsupported destination sidecar must not be overwritten.");
+		{ std::ifstream file(destinationSidecar); std::string contents((std::istreambuf_iterator<char>(file)), {}); Require(contents.find("999") != std::string::npos, "Rejected destination sidecar should remain unchanged."); }
+		std::filesystem::remove_all(dir);
 	}
 
 	void ParserReportsUnbalancedBraces()
@@ -379,11 +487,16 @@ int main()
 		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
 		{ "CreateViewpointsAndRoundTripViews", CreateViewpointsAndRoundTripViews },
 		{ "ViewUsageCanPrecedeBuiltinLibrary", ViewUsageCanPrecedeBuiltinLibrary },
+		{ "ViewDeclarationsRespectVisibility", ViewDeclarationsRespectVisibility },
 		{ "ViewRulesSeparateStructureAndBehaviour", ViewRulesSeparateStructureAndBehaviour },
 		{ "ViewCreationRejectsConflictingLibrary", ViewCreationRejectsConflictingLibrary },
 		{ "ViewRenameAndBuiltinProtection", ViewRenameAndBuiltinProtection },
 		{ "UnresolvedRelationshipsProduceDiagnostics", UnresolvedRelationshipsProduceDiagnostics },
+		{ "NestedActionRelationshipsUseInnermostScope", NestedActionRelationshipsUseInnermostScope },
 		{ "ViewLayoutMigrationAndIsolation", ViewLayoutMigrationAndIsolation },
+		{ "ViewLayoutMigratesLegacyParameterIds", ViewLayoutMigratesLegacyParameterIds },
+		{ "ViewLayoutMigratesNestedLegacyIdsInBothVersions", ViewLayoutMigratesNestedLegacyIdsInBothVersions },
+		{ "ViewLayoutProtectsOnlyRejectedSidecars", ViewLayoutProtectsOnlyRejectedSidecars },
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
 		{ "AddActionFlowCreatesOrderedSteps", AddActionFlowCreatesOrderedSteps },
