@@ -726,6 +726,7 @@ namespace uve
 					m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
 				}
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
 		}
 
