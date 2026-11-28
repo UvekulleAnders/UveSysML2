@@ -225,17 +225,18 @@ namespace
 			{ return diagnostic.find(L"Unresolved relationship:") == 0; }) == 2, "Unresolved successions and flows should be reported.");
 	}
 
-	void NestedActionScopesOwnTheirSuccessions()
+	void NestedActionRelationshipsUseInnermostScope()
 	{
 		uve::SysMLModel model;
 		model.LoadText(L"action def Run { action nested { action source; action target; first source then target; } }");
 		auto const& nested = FindElement(model, uve::ModelElementKind::ActionUsage, L"nested");
 		auto const& source = FindElement(model, uve::ModelElementKind::ActionUsage, L"source");
 		auto const& target = FindElement(model, uve::ModelElementKind::ActionUsage, L"target");
-		Require(source.parentId == nested.id && target.parentId == nested.id,
-			"Nested action children should be assigned to their innermost action scope.");
+		Require(source.parentId == nested.id && target.parentId == nested.id, "Nested action usages should belong to the innermost action.");
 		Require(model.Flows().size() == 1 && model.Flows().front().fromId == source.id && model.Flows().front().toId == target.id,
-			"Successions in nested action scopes should resolve their local endpoints.");
+			"Relationship endpoints in a nested action should resolve to its child usages.");
+		Require(std::none_of(model.Diagnostics().begin(), model.Diagnostics().end(), [](std::wstring const& diagnostic)
+			{ return diagnostic.find(L"Unresolved relationship:") == 0; }), "A nested relationship should not produce an unresolved diagnostic.");
 	}
 
 	void ViewLayoutMigrationAndIsolation()
@@ -452,7 +453,7 @@ int main()
 		{ "ViewCreationRejectsConflictingLibrary", ViewCreationRejectsConflictingLibrary },
 		{ "ViewRenameAndBuiltinProtection", ViewRenameAndBuiltinProtection },
 		{ "UnresolvedRelationshipsProduceDiagnostics", UnresolvedRelationshipsProduceDiagnostics },
-		{ "NestedActionScopesOwnTheirSuccessions", NestedActionScopesOwnTheirSuccessions },
+		{ "NestedActionRelationshipsUseInnermostScope", NestedActionRelationshipsUseInnermostScope },
 		{ "ViewLayoutMigrationAndIsolation", ViewLayoutMigrationAndIsolation },
 		{ "ViewLayoutMigratesLegacyParameterIds", ViewLayoutMigratesLegacyParameterIds },
 		{ "ViewLayoutProtectsOnlyRejectedSidecars", ViewLayoutProtectsOnlyRejectedSidecars },
