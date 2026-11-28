@@ -751,6 +751,24 @@ namespace uve
 			m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, ModelElementKind::ViewUsage, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 		}
 
+		for (std::size_t i = 0; i + 2 < tokens.size(); ++i)
+		{
+			if (tokens[i].text != L"action" || tokens[i + 1].text == L"def") continue;
+			auto const nameIndex = i + 1;
+			std::size_t openIndex = nameIndex + 1;
+			while (openIndex < tokens.size() && tokens[openIndex].text != L"{" && tokens[openIndex].text != L";") ++openIndex;
+			if (openIndex >= tokens.size() || tokens[openIndex].text != L"{" || matching[openIndex] == unmatched) continue;
+			auto parent = actions.end();
+			for (auto scope = actions.begin(); scope != actions.end(); ++scope)
+			{
+				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+					(parent == actions.end() || scope->open > parent->open)) parent = scope;
+			}
+			if (parent == actions.end()) continue;
+			auto const qualifiedName = parent->qualifiedName + L"." + tokens[nameIndex].text;
+			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName), qualifiedName });
+		}
+
 		for (std::size_t i = 0; i < tokens.size(); ++i)
 		{
 			if (tokens[i].text != L"part" && tokens[i].text != L"action") continue;
@@ -798,22 +816,6 @@ namespace uve
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
-		}
-
-		for (std::size_t i = 0; i + 2 < tokens.size(); ++i)
-		{
-			if (tokens[i].text != L"action" || tokens[i + 1].text == L"def") continue;
-			auto const nameIndex = i + 1;
-			std::size_t openIndex = nameIndex + 1;
-			while (openIndex < tokens.size() && tokens[openIndex].text != L"{" && tokens[openIndex].text != L";") ++openIndex;
-			if (openIndex >= tokens.size() || tokens[openIndex].text != L"{" || matching[openIndex] == unmatched) continue;
-			auto const parent = std::find_if(actions.begin(), actions.end(), [position = tokens[i].begin](Scope const& scope)
-			{
-				return scope.open < position && position < scope.close;
-			});
-			if (parent == actions.end()) continue;
-			auto const qualifiedName = parent->qualifiedName + L"." + tokens[nameIndex].text;
-			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName), qualifiedName });
 		}
 
 		for (auto& element : m_elements)
