@@ -108,7 +108,7 @@ namespace uve
 			m_views = std::move(views);
 			m_activeView = std::move(activeView);
 			m_protectedPath.clear();
-			if (version == 1) RemapElementIds(legacyElementIds);
+			if (!legacyElementIds.empty()) RemapElementIds(legacyElementIds);
 			return true;
 		}
 		catch (winrt::hresult_error const& exception)
@@ -221,6 +221,7 @@ namespace uve
 	{
 		for (auto const& [oldId, newId] : idChanges)
 		{
+			if (oldId == newId) continue;
 			for (auto& [viewId, positions] : m_views)
 			{
 				auto const position = positions.find(oldId);
@@ -228,7 +229,7 @@ namespace uve
 				auto const destination = positions.find(newId);
 				if (destination != positions.end())
 				{
-					std::swap(position->second, destination->second);
+					positions.erase(position);
 				}
 				else
 				{
