@@ -691,42 +691,77 @@ namespace uve
 			if ((tokens[i].text == L"view" || tokens[i].text == L"viewpoint") && m_source[tokens[i].begin] != L'\'')
 			{
 				bool const isDefinition = tokens[i + 1].text == L"def";
-				auto const nameIndex = i + (isDefinition ? 2 : 1);
+				if (!isDefinition) continue;
+				auto const nameIndex = i + 2;
 				if (nameIndex >= tokens.size() || !IsSimpleName(tokens[nameIndex].text)) continue;
-				if (!isDefinition && tokens[i].text == L"viewpoint") continue;
-				if (!isDefinition && (nameIndex + 5 >= tokens.size() || tokens[nameIndex + 1].text != L":" ||
-					tokens[nameIndex + 2].text != L"UveViewpoints" || tokens[nameIndex + 3].text != L":" ||
-					tokens[nameIndex + 4].text != L":")) continue;
 				auto package = packages.end();
 				for (auto scope = packages.begin(); scope != packages.end(); ++scope)
 					if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
 						(package == packages.end() || scope->open > package->open)) package = scope;
 				auto const parentId = package == packages.end() ? std::wstring{} : package->id;
 				auto const qualifiedName = package == packages.end() ? tokens[nameIndex].text : package->qualifiedName + L"." + tokens[nameIndex].text;
-				auto const kind = !isDefinition ? ModelElementKind::ViewUsage :
-					(tokens[i].text == L"viewpoint" ? ModelElementKind::ViewpointDefinition : ModelElementKind::ViewDefinition);
+				auto const kind = tokens[i].text == L"viewpoint" ? ModelElementKind::ViewpointDefinition : ModelElementKind::ViewDefinition;
 				auto const id = ElementId(kind, qualifiedName);
 				if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
 				{
 					m_diagnostics.push_back(L"Duplicate view or viewpoint name: " + qualifiedName);
 					continue;
 				}
-				if (!isDefinition)
-				{
-					auto const& rules = BuiltinViewpoints();
-					auto const rule = std::find_if(rules.begin(), rules.end(), [&tokens, nameIndex](ViewpointRules const& candidate)
-						{ return candidate.viewDefinition == tokens[nameIndex + 5].text; });
-					auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
-						{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
-					if (rule == rules.end() || library == m_elements.end())
-					{
-						m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
-						continue;
-					}
-					m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
-				}
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
+		}
+
+		for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
+		{
+			if (tokens[i].text != L"view" || m_source[tokens[i].begin] == L'\'') continue;
+			if (tokens[i + 1].text == L"def") continue;
+			auto const nameIndex = i + 1;
+			if (!IsSimpleName(tokens[nameIndex].text) ||
+				nameIndex + 5 >= tokens.size() || tokens[nameIndex + 1].text != L":" ||
+				tokens[nameIndex + 2].text != L"UveViewpoints" || tokens[nameIndex + 3].text != L":" ||
+				tokens[nameIndex + 4].text != L":") continue;
+			auto package = packages.end();
+			for (auto scope = packages.begin(); scope != packages.end(); ++scope)
+				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+					(package == packages.end() || scope->open > package->open)) package = scope;
+			auto const parentId = package == packages.end() ? std::wstring{} : package->id;
+			auto const qualifiedName = package == packages.end() ? tokens[nameIndex].text : package->qualifiedName + L"." + tokens[nameIndex].text;
+			auto const id = ElementId(ModelElementKind::ViewUsage, qualifiedName);
+			if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
+			{
+				m_diagnostics.push_back(L"Duplicate view or viewpoint name: " + qualifiedName);
+				continue;
+			}
+			auto const& rules = BuiltinViewpoints();
+			auto const rule = std::find_if(rules.begin(), rules.end(), [&tokens, nameIndex](ViewpointRules const& candidate)
+				{ return candidate.viewDefinition == tokens[nameIndex + 5].text; });
+			auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
+				{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
+			if (rule == rules.end() || library == m_elements.end())
+			{
+				m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
+				continue;
+			}
+			m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
+			m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, ModelElementKind::ViewUsage, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+			m_elements.back().visibility = VisibilityBefore(tokens, i);
+		}
+
+		for (std::size_t i = 0; i + 2 < tokens.size(); ++i)
+		{
+			if (tokens[i].text != L"action" || tokens[i + 1].text == L"def") continue;
+			auto const nameIndex = i + 1;
+			std::size_t openIndex = nameIndex + 1;
+			while (openIndex < tokens.size() && tokens[openIndex].text != L"{" && tokens[openIndex].text != L";") ++openIndex;
+			if (openIndex >= tokens.size() || tokens[openIndex].text != L"{" || matching[openIndex] == unmatched) continue;
+			auto parent = actions.end();
+			for (auto scope = actions.begin(); scope != actions.end(); ++scope)
+				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+					(parent == actions.end() || scope->open > parent->open)) parent = scope;
+			if (parent == actions.end()) continue;
+			auto const qualifiedName = parent->qualifiedName + L"." + tokens[nameIndex].text;
+			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName), qualifiedName });
 		}
 
 		for (std::size_t i = 0; i < tokens.size(); ++i)
@@ -776,22 +811,6 @@ namespace uve
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
-		}
-
-		for (std::size_t i = 0; i + 2 < tokens.size(); ++i)
-		{
-			if (tokens[i].text != L"action" || tokens[i + 1].text == L"def") continue;
-			auto const nameIndex = i + 1;
-			std::size_t openIndex = nameIndex + 1;
-			while (openIndex < tokens.size() && tokens[openIndex].text != L"{" && tokens[openIndex].text != L";") ++openIndex;
-			if (openIndex >= tokens.size() || tokens[openIndex].text != L"{" || matching[openIndex] == unmatched) continue;
-			auto const parent = std::find_if(actions.begin(), actions.end(), [position = tokens[i].begin](Scope const& scope)
-			{
-				return scope.open < position && position < scope.close;
-			});
-			if (parent == actions.end()) continue;
-			auto const qualifiedName = parent->qualifiedName + L"." + tokens[nameIndex].text;
-			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName), qualifiedName });
 		}
 
 		for (auto& element : m_elements)

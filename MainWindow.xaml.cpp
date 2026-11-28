@@ -14,6 +14,7 @@
 #include <cmath>
 #include <functional>
 #include <unordered_map>
+#include <vector>
 
 #pragma comment(lib, "Comdlg32.lib")
 
@@ -120,7 +121,23 @@ namespace winrt::UveSysML2::implementation
         m_model = std::move(loadedModel);
         m_layout.Clear();
         m_selectedElementId.clear();
-        if (!m_layout.Load(path, error))
+        std::vector<std::pair<std::wstring, std::wstring>> legacyCandidates;
+        for (auto const& element : m_model.Elements())
+        {
+            if (element.kind != uve::ModelElementKind::ActionParameter) continue;
+            auto const parent = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&element](uve::ModelElement const& candidate)
+                { return candidate.id == element.parentId; });
+            if (parent != m_model.Elements().end())
+                legacyCandidates.emplace_back(L"action-parameter:" + parent->name + L"." + element.name, element.id);
+        }
+        std::vector<std::pair<std::wstring, std::wstring>> legacyElementIds;
+        for (auto const& candidate : legacyCandidates)
+        {
+            if (std::count_if(legacyCandidates.begin(), legacyCandidates.end(), [&candidate](auto const& other)
+                { return other.first == candidate.first; }) == 1)
+                legacyElementIds.push_back(candidate);
+        }
+        if (!m_layout.Load(path, error, legacyElementIds))
         {
             SetStatus(L"Model opened; view layout could not be loaded: " + error);
         }

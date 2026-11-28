@@ -144,6 +144,39 @@ namespace
 			Require(reopened.Views()[i].id == model.Views()[i].id && reopened.Views()[i].viewpoint == model.Views()[i].viewpoint, "View identity and viewpoint should round-trip.");
 	}
 
+	void ViewUsagesResolveAfterTheirViewpointPackage()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root {\n"
+			L"    view Early : UveViewpoints::PartRelationshipsView;\n"
+			L"    package UveViewpoints {\n"
+			L"        viewpoint def PartRelationshipsViewpoint;\n"
+			L"        view def PartRelationshipsView { viewpoint vp : PartRelationshipsViewpoint; }\n"
+			L"        viewpoint def ActivityRelationshipsViewpoint;\n"
+			L"        view def ActivityRelationshipsView { viewpoint vp : ActivityRelationshipsViewpoint; }\n"
+			L"        viewpoint def StaticStructureViewpoint;\n"
+			L"        view def StaticStructureView { viewpoint vp : StaticStructureViewpoint; }\n"
+			L"        viewpoint def BehaviourViewpoint;\n"
+			L"        view def BehaviourView { viewpoint vp : BehaviourViewpoint; }\n"
+			L"    }\n"
+			L"}\n");
+		Require(model.Views().size() == 1 && model.Views().front().name == L"Early",
+			"View usage recognition should not depend on the built-in package declaration order.");
+	}
+
+	void ViewDeclarationsRespectVisibility()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Library { private view def Hidden; protected viewpoint def PrivateVp; } "
+			L"package Client { private import Library::Hidden; }");
+		auto const& hidden = FindElement(model, uve::ModelElementKind::ViewDefinition, L"Hidden");
+		auto const& viewpoint = FindElement(model, uve::ModelElementKind::ViewpointDefinition, L"PrivateVp");
+		Require(hidden.visibility == L"private" && viewpoint.visibility == L"protected",
+			"View and viewpoint declarations should retain their visibility modifiers.");
+		Require(model.Imports().size() == 1 && !model.Imports().front().resolved,
+			"Private view definitions should not resolve through imports outside their package.");
+	}
+
 	void ViewRulesSeparateStructureAndBehaviour()
 	{
 		auto const& structural = uve::RulesFor(uve::ViewpointKind::StaticStructure);
@@ -187,6 +220,19 @@ namespace
 		Require(model.Flows().empty(), "Unresolved endpoints should not produce invented edges.");
 		Require(std::count_if(model.Diagnostics().begin(), model.Diagnostics().end(), [](std::wstring const& diagnostic)
 			{ return diagnostic.find(L"Unresolved relationship:") == 0; }) == 2, "Unresolved successions and flows should be reported.");
+	}
+
+	void NestedActionScopesOwnTheirSuccessions()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"action def Run { action nested { action source; action target; first source then target; } }");
+		auto const& nested = FindElement(model, uve::ModelElementKind::ActionUsage, L"nested");
+		auto const& source = FindElement(model, uve::ModelElementKind::ActionUsage, L"source");
+		auto const& target = FindElement(model, uve::ModelElementKind::ActionUsage, L"target");
+		Require(source.parentId == nested.id && target.parentId == nested.id,
+			"Nested action children should be assigned to their innermost action scope.");
+		Require(model.Flows().size() == 1 && model.Flows().front().fromId == source.id && model.Flows().front().toId == target.id,
+			"Successions in nested action scopes should resolve their local endpoints.");
 	}
 
 	void ViewLayoutMigrationAndIsolation()
@@ -237,6 +283,48 @@ namespace
 		{ std::ifstream file(sidecar); std::string contents((std::istreambuf_iterator<char>(file)), {}); Require(contents.find("999") != std::string::npos, "Rejected layout must remain unchanged."); }
 		std::filesystem::remove(sidecar);
 		std::filesystem::remove(dir);
+	}
+
+	void ViewLayoutMigratesLegacyParameterIds()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveViewMigrationTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		{ std::ofstream file(sidecar); file << R"({"version":1,"elements":[{"id":"action-parameter:Run.input_1","x":17,"y":29}]})"; }
+		uve::ViewLayout layout;
+		std::wstring error;
+		Require(layout.Load(modelPath, error, { { L"action-parameter:Run.input_1", L"action-parameter:Demo.Run.input_1" } }),
+			"Version 1 parameter layout should load.");
+		Require(layout.Position(L"action-parameter:Demo.Run.input_1", 0).x == 17,
+			"Legacy parameter positions should migrate to qualified model IDs.");
+		std::filesystem::remove_all(dir);
+	}
+
+	void ViewLayoutProtectsOnlyRejectedSidecars()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveViewProtectionTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		uve::ViewLayout layout;
+		layout.SetPosition(L"part:A", { 11, 22 });
+		{ std::ofstream file(sidecar); file << R"({"version":999,"elements":[]})"; }
+		std::wstring error;
+		Require(!layout.Load(modelPath, error), "Unsupported sidecars should be rejected.");
+		Require(layout.Position(L"part:A", 0).x == 11, "Rejecting a sidecar should retain the current layout.");
+		Require(!layout.Save(modelPath, error), "The rejected sidecar must not be overwritten at its original path.");
+		auto const freshPath = dir / L"fresh.sysml";
+		Require(layout.Save(freshPath, error), "A rejected sidecar should not prevent saving to a fresh destination.");
+
+		auto const destinationPath = dir / L"destination.sysml";
+		auto const destinationSidecar = dir / L"destination.uveviews.json";
+		{ std::ofstream file(destinationSidecar); file << R"({"version":999,"elements":[]})"; }
+		uve::ViewLayout valid;
+		valid.SetPosition(L"part:B", { 33, 44 });
+		Require(!valid.Save(destinationPath, error), "An existing unsupported destination sidecar must not be overwritten.");
+		{ std::ifstream file(destinationSidecar); std::string contents((std::istreambuf_iterator<char>(file)), {}); Require(contents.find("999") != std::string::npos, "Rejected destination sidecar should remain unchanged."); }
+		std::filesystem::remove_all(dir);
 	}
 
 	void ParserReportsUnbalancedBraces()
@@ -355,11 +443,16 @@ int main()
 		{ "ImportsRespectPackageVisibilityAndNearestScope", ImportsRespectPackageVisibilityAndNearestScope },
 		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
 		{ "CreateViewpointsAndRoundTripViews", CreateViewpointsAndRoundTripViews },
+		{ "ViewUsagesResolveAfterTheirViewpointPackage", ViewUsagesResolveAfterTheirViewpointPackage },
+		{ "ViewDeclarationsRespectVisibility", ViewDeclarationsRespectVisibility },
 		{ "ViewRulesSeparateStructureAndBehaviour", ViewRulesSeparateStructureAndBehaviour },
 		{ "ViewCreationRejectsConflictingLibrary", ViewCreationRejectsConflictingLibrary },
 		{ "ViewRenameAndBuiltinProtection", ViewRenameAndBuiltinProtection },
 		{ "UnresolvedRelationshipsProduceDiagnostics", UnresolvedRelationshipsProduceDiagnostics },
+		{ "NestedActionScopesOwnTheirSuccessions", NestedActionScopesOwnTheirSuccessions },
 		{ "ViewLayoutMigrationAndIsolation", ViewLayoutMigrationAndIsolation },
+		{ "ViewLayoutMigratesLegacyParameterIds", ViewLayoutMigratesLegacyParameterIds },
+		{ "ViewLayoutProtectsOnlyRejectedSidecars", ViewLayoutProtectsOnlyRejectedSidecars },
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
 		{ "AddActionFlowCreatesOrderedSteps", AddActionFlowCreatesOrderedSteps },
