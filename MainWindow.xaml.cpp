@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <unordered_map>
 
 #pragma comment(lib, "Comdlg32.lib")
@@ -330,23 +331,61 @@ namespace winrt::UveSysML2::implementation
     {
         m_isUpdatingUI = true;
         ModelExplorer().Items().Clear();
-        ModelExplorer().SelectedIndex(-1);
         DiagramCanvas().Children().Clear();
         std::unordered_map<std::wstring, uve::ElementPosition> positions;
         std::size_t order{};
         bool selectedElementFound{};
+
+        std::function<void(Controls::TreeViewItem const&, std::wstring const&)> appendChildren;
+        appendChildren = [this, &appendChildren, &selectedElementFound, &positions, &order](Controls::TreeViewItem const& parentItem, std::wstring const& parentId)
+        {
+            for (auto const& element : m_model.Elements())
+            {
+                if (element.parentId != parentId) continue;
+
+                auto label = KindLabel(element.kind) + L"  " + element.qualifiedName;
+                Controls::TreeViewItem node;
+                TextBlock header;
+                header.Text(hstring{ label });
+                header.TextWrapping(TextWrapping::Wrap);
+                node.Content(header);
+                node.Tag(box_value(hstring{ element.id }));
+                node.IsExpanded(true);
+                parentItem.Items().Append(node);
+
+                if (element.id == m_selectedElementId)
+                {
+                    ModelExplorer().SelectedItem(node);
+                    selectedElementFound = true;
+                }
+
+                appendChildren(node, element.id);
+
+                auto const position = m_layout.Position(element.id, order++);
+                positions.emplace(element.id, position);
+            }
+        };
+
         for (auto const& element : m_model.Elements())
         {
+            if (!element.parentId.empty()) continue;
+
             auto label = KindLabel(element.kind) + L"  " + element.qualifiedName;
-            TextBlock explorerItem;
-            explorerItem.Text(hstring{ label });
-            explorerItem.Tag(box_value(hstring{ element.id }));
-            ModelExplorer().Items().Append(explorerItem);
+            Controls::TreeViewItem rootNode;
+            TextBlock header;
+            header.Text(hstring{ label });
+            header.TextWrapping(TextWrapping::Wrap);
+            rootNode.Content(header);
+            rootNode.Tag(box_value(hstring{ element.id }));
+            rootNode.IsExpanded(true);
+            ModelExplorer().Items().Append(rootNode);
             if (element.id == m_selectedElementId)
             {
-                ModelExplorer().SelectedItem(explorerItem);
+                ModelExplorer().SelectedItem(rootNode);
                 selectedElementFound = true;
             }
+
+            appendChildren(rootNode, element.id);
 
             auto const position = m_layout.Position(element.id, order++);
             positions.emplace(element.id, position);

@@ -34,7 +34,7 @@
             <Border Grid.Column="0" Padding="12" BorderBrush="#FFD6D6D6" BorderThickness="0,0,1,0">
                 <StackPanel Spacing="8">
                     <TextBlock Text="Model Explorer" FontSize="18" FontWeight="SemiBold" />
-                    <ListView x:Name="ModelExplorer" SelectionMode="Single" SelectionChanged="OnExplorerSelectionChanged" />
+                    <TreeView x:Name="ModelExplorer" SelectionMode="Single" SelectionChanged="OnExplorerSelectionChanged" />
                 </StackPanel>
             </Border>
 
