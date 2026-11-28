@@ -624,6 +624,7 @@ namespace uve
 
 		std::vector<Scope> packages;
 		std::vector<Scope> actions;
+		std::vector<std::size_t> viewUsages;
 		for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
 		{
 			if (tokens[i].text == L"package" && m_source[tokens[i].begin] != L'\'')
@@ -697,6 +698,11 @@ namespace uve
 				if (!isDefinition && (nameIndex + 5 >= tokens.size() || tokens[nameIndex + 1].text != L":" ||
 					tokens[nameIndex + 2].text != L"UveViewpoints" || tokens[nameIndex + 3].text != L":" ||
 					tokens[nameIndex + 4].text != L":")) continue;
+				if (!isDefinition)
+				{
+					viewUsages.push_back(i);
+					continue;
+				}
 				auto package = packages.end();
 				for (auto scope = packages.begin(); scope != packages.end(); ++scope)
 					if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
@@ -711,23 +717,38 @@ namespace uve
 					m_diagnostics.push_back(L"Duplicate view or viewpoint name: " + qualifiedName);
 					continue;
 				}
-				if (!isDefinition)
-				{
-					auto const& rules = BuiltinViewpoints();
-					auto const rule = std::find_if(rules.begin(), rules.end(), [&tokens, nameIndex](ViewpointRules const& candidate)
-						{ return candidate.viewDefinition == tokens[nameIndex + 5].text; });
-					auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
-						{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
-					if (rule == rules.end() || library == m_elements.end())
-					{
-						m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
-						continue;
-					}
-					m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
-				}
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
+		}
+
+		for (auto const i : viewUsages)
+		{
+			auto const nameIndex = i + 1;
+			auto package = packages.end();
+			for (auto scope = packages.begin(); scope != packages.end(); ++scope)
+				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+					(package == packages.end() || scope->open > package->open)) package = scope;
+			auto const parentId = package == packages.end() ? std::wstring{} : package->id;
+			auto const qualifiedName = package == packages.end() ? tokens[nameIndex].text : package->qualifiedName + L"." + tokens[nameIndex].text;
+			auto const id = ElementId(ModelElementKind::ViewUsage, qualifiedName);
+			if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
+			{
+				m_diagnostics.push_back(L"Duplicate view or viewpoint name: " + qualifiedName);
+				continue;
+			}
+			auto const& rules = BuiltinViewpoints();
+			auto const rule = std::find_if(rules.begin(), rules.end(), [&tokens, nameIndex](ViewpointRules const& candidate)
+				{ return candidate.viewDefinition == tokens[nameIndex + 5].text; });
+			auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
+				{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
+			if (rule == rules.end() || library == m_elements.end())
+			{
+				m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
+				continue;
+			}
+			m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
+			m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, ModelElementKind::ViewUsage, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 		}
 
 		for (std::size_t i = 0; i < tokens.size(); ++i)
