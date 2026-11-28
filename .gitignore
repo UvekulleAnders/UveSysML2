@@ -40,3 +40,4 @@ ipch/
 # Visual Studio test results
 [Tt]est[Rr]esult*/
 [Bb]uild[Ll]og.*
+/tests/build/CMakeFiles/e1ca270e7d4c7b5852d81457ef258b7a
