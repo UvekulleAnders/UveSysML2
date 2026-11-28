@@ -15,7 +15,35 @@ namespace uve
 		PartUsage,
 		ActionDefinition,
 		ActionUsage,
-		ActionParameter
+		ActionParameter,
+		ViewpointDefinition,
+		ViewDefinition,
+		ViewUsage
+	};
+
+	enum class ViewpointKind { PartRelationships, ActivityRelationships, StaticStructure, Behaviour };
+
+	struct ViewpointRules
+	{
+		ViewpointKind kind;
+		std::wstring name;
+		std::wstring viewDefinition;
+		std::vector<ModelElementKind> includedKinds;
+		bool includeFlows;
+		bool allowPart;
+		bool allowActionFlow;
+		bool allowActionParameter;
+	};
+
+	std::vector<ViewpointRules> const& BuiltinViewpoints();
+	ViewpointRules const& RulesFor(ViewpointKind kind);
+	bool IncludesElement(ViewpointRules const& rules, ModelElementKind kind);
+
+	struct ModelView
+	{
+		std::wstring id;
+		std::wstring name;
+		ViewpointKind viewpoint;
 	};
 
 	enum class ModelPropertyType
@@ -84,12 +112,14 @@ namespace uve
 		bool AddActionFlow();
 		bool AddActionParameter(std::wstring const& actionId);
 		bool AddPackage(std::wstring const& parentId, std::wstring& error);
+		bool AddView(ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error);
 		bool SetProperty(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error);
 
 		std::wstring const& Source() const noexcept;
 		std::filesystem::path const& Path() const noexcept;
 		std::vector<ModelElement> const& Elements() const noexcept;
 		std::vector<ModelImport> const& Imports() const noexcept;
+		std::vector<ModelView> const& Views() const noexcept;
 		std::vector<ModelFlow> const& Flows() const noexcept;
 		std::vector<std::wstring> const& Diagnostics() const noexcept;
 
@@ -101,8 +131,10 @@ namespace uve
 		std::wstring m_source;
 		std::filesystem::path m_path;
 		std::size_t m_packageInsertOffset{};
+		std::wstring m_rootPackageId;
 		std::vector<ModelElement> m_elements;
 		std::vector<ModelImport> m_imports;
+		std::vector<ModelView> m_views;
 		std::vector<ModelFlow> m_flows;
 		std::vector<std::wstring> m_diagnostics;
 	};

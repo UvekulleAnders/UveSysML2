@@ -32,6 +32,10 @@ namespace
         case uve::ModelElementKind::PartUsage: return L"Part Usage";
         case uve::ModelElementKind::ActionDefinition: return L"Action Definition";
         case uve::ModelElementKind::ActionUsage: return L"Action Step";
+        case uve::ModelElementKind::ActionParameter: return L"Action Parameter";
+        case uve::ModelElementKind::ViewpointDefinition: return L"Viewpoint Definition";
+        case uve::ModelElementKind::ViewDefinition: return L"View Definition";
+        case uve::ModelElementKind::ViewUsage: return L"View";
         }
         return L"Element";
     }
@@ -86,6 +90,8 @@ namespace winrt::UveSysML2::implementation
     MainWindow::MainWindow()
     {
         InitializeComponent();
+        for (auto const& rule : uve::BuiltinViewpoints()) ViewpointSelector().Items().Append(box_value(hstring{ rule.name }));
+        ViewpointSelector().SelectedIndex(0);
         m_model.NewModel();
         RenderModel();
     }
@@ -116,7 +122,6 @@ namespace winrt::UveSysML2::implementation
         m_selectedElementId.clear();
         if (!m_layout.Load(path, error))
         {
-            m_layout.Clear();
             SetStatus(L"Model opened; view layout could not be loaded: " + error);
         }
         else
@@ -126,6 +131,12 @@ namespace winrt::UveSysML2::implementation
             SetStatus(message);
         }
         m_isDirty = false;
+        if (!m_layout.ActiveView().empty() && std::none_of(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
+            { return view.id == m_layout.ActiveView(); }))
+        {
+            m_layout.SetActiveView(L"");
+            SetStatus(L"The saved active view is not present in this model; showing all elements.");
+        }
         RenderModel();
     }
 
@@ -183,6 +194,37 @@ namespace winrt::UveSysML2::implementation
         m_isDirty = true;
         RenderModel();
         SetStatus(L"Input parameter added to the selected action.");
+    }
+
+    void MainWindow::OnCreateViewClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto const index = ViewpointSelector().SelectedIndex();
+        auto const& definitions = uve::BuiltinViewpoints();
+        if (index < 0 || static_cast<std::size_t>(index) >= definitions.size())
+        {
+            SetStatus(L"Select a viewpoint before creating a view.");
+            return;
+        }
+        std::wstring id, error;
+        if (!m_model.AddView(definitions[static_cast<std::size_t>(index)].kind, id, error))
+        {
+            SetStatus(error);
+            return;
+        }
+        m_layout.SetActiveView(id);
+        m_isDirty = true;
+        RenderModel();
+        SetStatus(L"View created. Save the model and view layout to persist it.");
+    }
+
+    void MainWindow::OnViewSelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    {
+        if (m_isUpdatingUI) return;
+        auto item = ViewSelector().SelectedItem().try_as<ComboBoxItem>();
+        if (!item || !item.Tag()) return;
+        m_layout.SetActiveView(std::wstring(unbox_value<hstring>(item.Tag()).c_str()));
+        RenderModel();
+        SetStatus(L"View selected. Use Save View to persist its layout and selection.");
     }
 
     bool MainWindow::SaveModel(bool saveAs)
@@ -350,6 +392,33 @@ namespace winrt::UveSysML2::implementation
     void MainWindow::RenderModel()
     {
         m_isUpdatingUI = true;
+        auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
+            { return view.id == m_layout.ActiveView(); });
+        auto const rules = active == m_model.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
+        ViewSelector().Items().Clear();
+        ComboBoxItem all;
+        all.Content(box_value(L"All elements"));
+        all.Tag(box_value(hstring{}));
+        ViewSelector().Items().Append(all);
+        ViewSelector().SelectedItem(all);
+        for (auto const& view : m_model.Views())
+        {
+            ComboBoxItem item;
+            item.Content(box_value(hstring{ view.name + L" (" + uve::RulesFor(view.viewpoint).name + L")" }));
+            item.Tag(box_value(hstring{ view.id }));
+            ViewSelector().Items().Append(item);
+            if (view.id == m_layout.ActiveView()) ViewSelector().SelectedItem(item);
+        }
+        AddPackageButton().IsEnabled(!rules);
+        AddPartButton().IsEnabled(!rules || rules->allowPart);
+        AddActionFlowButton().IsEnabled(!rules || rules->allowActionFlow);
+        AddActionParameterButton().IsEnabled(!rules || rules->allowActionParameter);
+        auto included = [rules](uve::ModelElementKind kind)
+        {
+            if (kind == uve::ModelElementKind::ViewDefinition || kind == uve::ModelElementKind::ViewpointDefinition ||
+                kind == uve::ModelElementKind::ViewUsage) return false;
+            return !rules || uve::IncludesElement(*rules, kind);
+        };
         ModelExplorer().RootNodes().Clear();
         DiagramCanvas().Children().Clear();
         std::unordered_map<std::wstring, uve::ElementPosition> positions;
@@ -416,7 +485,7 @@ namespace winrt::UveSysML2::implementation
 
         for (auto const& element : m_model.Elements())
         {
-            positions.emplace(element.id, m_layout.Position(element.id, order++));
+            if (included(element.kind)) positions.emplace(element.id, m_layout.Position(element.id, order++));
             if (!element.parentId.empty()) continue;
 
             auto label = element.kind == uve::ModelElementKind::Package
@@ -440,11 +509,13 @@ namespace winrt::UveSysML2::implementation
         }
         appendImports(ModelExplorer().RootNodes(), L"");
 
+        std::size_t hiddenFlows{};
         for (auto const& flow : m_model.Flows())
         {
+            if (rules && !rules->includeFlows) continue;
             auto const from = positions.find(flow.fromId);
             auto const to = positions.find(flow.toId);
-            if (from == positions.end() || to == positions.end()) continue;
+            if (from == positions.end() || to == positions.end()) { ++hiddenFlows; continue; }
             Microsoft::UI::Xaml::Shapes::Line line;
             line.X1(from->second.x + 220.0);
             line.Y1(from->second.y + 48.0);
@@ -458,6 +529,7 @@ namespace winrt::UveSysML2::implementation
 
         for (auto const& element : m_model.Elements())
         {
+            if (!included(element.kind)) continue;
             auto const position = positions.at(element.id);
             StackPanel content;
             content.Spacing(4.0);
@@ -519,6 +591,17 @@ namespace winrt::UveSysML2::implementation
             });
             DiagramCanvas().Children().Append(card);
         }
+        std::wstring notice;
+        if (rules && !rules->includeFlows)
+            notice = L"Part relationships and ownership edges are not yet parsed or rendered.";
+        if (hiddenFlows) notice += L" " + std::to_wstring(hiddenFlows) + L" flow(s) have endpoints outside this view.";
+        for (auto const& diagnostic : m_model.Diagnostics())
+        {
+            if (diagnostic.find(L"Unresolved relationship:") == 0 ||
+                diagnostic.find(L"Unsupported view definition for ") == 0 ||
+                diagnostic.find(L"Duplicate view or viewpoint name:") == 0) notice += L" " + diagnostic;
+        }
+        ViewNotice().Text(hstring{ notice });
         if (!selectedElementFound) m_selectedElementId.clear();
         m_isUpdatingUI = false;
         RenderProperties();

@@ -2,6 +2,7 @@
 #include "ViewLayout.h"
 
 #include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
 
 #include <fstream>
 #include <iterator>
@@ -41,7 +42,7 @@ namespace uve
 {
 	bool ViewLayout::Load(std::filesystem::path const& modelPath, std::wstring& error)
 	{
-		m_positions.clear();
+		Clear();
 		if (modelPath.empty()) return true;
 		auto const path = SidecarPath(modelPath);
 		if (!std::filesystem::exists(path)) return true;
@@ -50,30 +51,57 @@ namespace uve
 			std::ifstream input(path, std::ios::binary);
 			if (!input)
 			{
+				m_canSave = false;
 				error = L"Could not open the view layout file.";
 				return false;
 			}
 			std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 			auto const root = winrt::Windows::Data::Json::JsonObject::Parse(winrt::hstring{ DecodeUtf8(bytes) });
-			auto const elements = root.GetNamedArray(L"elements");
-			for (auto const& value : elements)
+			auto const version = root.GetNamedNumber(L"version");
+			if (version != 1 && version != 2)
 			{
-				auto const entry = value.GetObject();
-				auto const id = entry.GetNamedString(L"id");
-				m_positions.emplace(std::wstring(id.c_str()), ElementPosition{
-					entry.GetNamedNumber(L"x"),
-					entry.GetNamedNumber(L"y")
-				});
+				error = L"Unsupported view layout version; the file will not be overwritten.";
+				m_canSave = false;
+				return false;
 			}
+			decltype(m_views) views;
+			auto readElements = [&views](std::wstring const& viewId, winrt::Windows::Data::Json::JsonArray const& elements)
+			{
+				auto& positions = views[viewId];
+				for (auto const& value : elements)
+				{
+					auto const entry = value.GetObject();
+					auto const id = entry.GetNamedString(L"id");
+					if (!positions.emplace(std::wstring(id.c_str()), ElementPosition{ entry.GetNamedNumber(L"x"), entry.GetNamedNumber(L"y") }).second)
+						throw std::runtime_error("Duplicate element ID in view layout.");
+				}
+			};
+			std::wstring activeView;
+			if (version == 1) readElements(L"", root.GetNamedArray(L"elements"));
+			else
+			{
+				activeView = root.GetNamedString(L"activeView").c_str();
+				for (auto const& value : root.GetNamedArray(L"views"))
+				{
+					auto const entry = value.GetObject();
+					std::wstring const id = entry.GetNamedString(L"id").c_str();
+					if (views.find(id) != views.end()) throw std::runtime_error("Duplicate view ID in view layout.");
+					readElements(id, entry.GetNamedArray(L"elements"));
+				}
+			}
+			m_views = std::move(views);
+			m_activeView = std::move(activeView);
 			return true;
 		}
 		catch (winrt::hresult_error const& exception)
 		{
+			m_canSave = false;
 			error = exception.message().c_str();
 			return false;
 		}
 		catch (std::exception const& exception)
 		{
+			m_canSave = false;
 			error = winrt::to_hstring(exception.what()).c_str();
 			return false;
 		}
@@ -82,21 +110,35 @@ namespace uve
 	bool ViewLayout::Save(std::filesystem::path const& modelPath, std::wstring& error) const
 	{
 		if (modelPath.empty()) return true;
+		if (!m_canSave)
+		{
+			error = L"The view layout could not be loaded and will not be overwritten.";
+			return false;
+		}
 		try
 		{
 			using namespace winrt::Windows::Data::Json;
 			JsonObject root;
-			root.Insert(L"version", JsonValue::CreateNumberValue(1));
-			JsonArray elements;
-			for (auto const& [id, position] : m_positions)
+			root.Insert(L"version", JsonValue::CreateNumberValue(2));
+			root.Insert(L"activeView", JsonValue::CreateStringValue(winrt::hstring(m_activeView)));
+			JsonArray views;
+			for (auto const& [viewId, positions] : m_views)
 			{
-				JsonObject entry;
-				entry.Insert(L"id", JsonValue::CreateStringValue(winrt::hstring(id)));
-				entry.Insert(L"x", JsonValue::CreateNumberValue(position.x));
-				entry.Insert(L"y", JsonValue::CreateNumberValue(position.y));
-				elements.Append(entry);
+				JsonObject view;
+				view.Insert(L"id", JsonValue::CreateStringValue(winrt::hstring(viewId)));
+				JsonArray elements;
+				for (auto const& [id, position] : positions)
+				{
+					JsonObject entry;
+					entry.Insert(L"id", JsonValue::CreateStringValue(winrt::hstring(id)));
+					entry.Insert(L"x", JsonValue::CreateNumberValue(position.x));
+					entry.Insert(L"y", JsonValue::CreateNumberValue(position.y));
+					elements.Append(entry);
+				}
+				view.Insert(L"elements", elements);
+				views.Append(view);
 			}
-			root.Insert(L"elements", elements);
+			root.Insert(L"views", views);
 			auto const serialized = root.Stringify();
 			auto const bytes = EncodeUtf8(std::wstring(serialized.c_str()));
 			std::ofstream output(SidecarPath(modelPath), std::ios::binary | std::ios::trunc);
@@ -125,10 +167,17 @@ namespace uve
 		}
 	}
 
+	void ViewLayout::SetActiveView(std::wstring const& viewId) { m_activeView = viewId; }
+	std::wstring const& ViewLayout::ActiveView() const noexcept { return m_activeView; }
+
 	ElementPosition ViewLayout::Position(std::wstring const& elementId, std::size_t order) const
 	{
-		auto const found = m_positions.find(elementId);
-		if (found != m_positions.end()) return found->second;
+		auto const view = m_views.find(m_activeView);
+		if (view != m_views.end())
+		{
+			auto const found = view->second.find(elementId);
+			if (found != view->second.end()) return found->second;
+		}
 		auto const column = order % 3;
 		auto const row = order / 3;
 		return { 48.0 + static_cast<double>(column) * 280.0, 48.0 + static_cast<double>(row) * 170.0 };
@@ -136,23 +185,52 @@ namespace uve
 
 	void ViewLayout::SetPosition(std::wstring const& elementId, ElementPosition position)
 	{
-		m_positions.insert_or_assign(elementId, position);
+		m_views[m_activeView].insert_or_assign(elementId, position);
 	}
 
 	void ViewLayout::RemapElementIds(std::vector<std::pair<std::wstring, std::wstring>> const& idChanges)
 	{
 		for (auto const& [oldId, newId] : idChanges)
 		{
-			auto const position = m_positions.find(oldId);
-			if (position == m_positions.end()) continue;
-			auto const value = position->second;
-			m_positions.erase(position);
-			m_positions.insert_or_assign(newId, value);
+			for (auto& [viewId, positions] : m_views)
+			{
+				auto const position = positions.find(oldId);
+				if (position == positions.end()) continue;
+				auto const destination = positions.find(newId);
+				if (destination != positions.end())
+				{
+					std::swap(position->second, destination->second);
+				}
+				else
+				{
+					auto const value = position->second;
+					positions.erase(position);
+					positions.emplace(newId, value);
+				}
+			}
+			auto const view = m_views.find(oldId);
+			if (view != m_views.end())
+			{
+				auto const destination = m_views.find(newId);
+				if (destination != m_views.end())
+				{
+					std::swap(view->second, destination->second);
+				}
+				else
+				{
+					auto positions = std::move(view->second);
+					m_views.erase(view);
+					m_views.emplace(newId, std::move(positions));
+				}
+			}
+			if (m_activeView == oldId) m_activeView = newId;
 		}
 	}
 
 	void ViewLayout::Clear()
 	{
-		m_positions.clear();
+		m_views.clear();
+		m_activeView.clear();
+		m_canSave = true;
 	}
 }

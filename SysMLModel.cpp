@@ -98,6 +98,9 @@ namespace
 		case uve::ModelElementKind::ActionDefinition: return L"action-definition";
 		case uve::ModelElementKind::ActionUsage: return L"action";
 		case uve::ModelElementKind::ActionParameter: return L"action-parameter";
+		case uve::ModelElementKind::ViewpointDefinition: return L"viewpoint-definition";
+		case uve::ModelElementKind::ViewDefinition: return L"view-definition";
+		case uve::ModelElementKind::ViewUsage: return L"view";
 		}
 		return L"element";
 	}
@@ -105,6 +108,28 @@ namespace
 	std::wstring ElementId(uve::ModelElementKind kind, std::wstring const& qualifiedName)
 	{
 		return KindName(kind) + L":" + qualifiedName;
+	}
+
+	std::wstring const& ViewpointLibrary()
+	{
+		static std::wstring const source =
+			L"package UveViewpoints {\n"
+			L"        viewpoint def PartRelationshipsViewpoint;\n"
+			L"        view def PartRelationshipsView { viewpoint vp : PartRelationshipsViewpoint; }\n"
+			L"        viewpoint def ActivityRelationshipsViewpoint;\n"
+			L"        view def ActivityRelationshipsView { viewpoint vp : ActivityRelationshipsViewpoint; }\n"
+			L"        viewpoint def StaticStructureViewpoint;\n"
+			L"        view def StaticStructureView { viewpoint vp : StaticStructureViewpoint; }\n"
+			L"        viewpoint def BehaviourViewpoint;\n"
+			L"        view def BehaviourView { viewpoint vp : BehaviourViewpoint; }\n"
+			L"    }\n";
+		return source;
+	}
+
+	bool IsBuiltinLibrary(std::wstring const& source, uve::ModelElement const& element)
+	{
+		return element.kind == uve::ModelElementKind::Package && element.name == L"UveViewpoints" &&
+			element.sourceNameStart >= 8 && source.compare(element.sourceNameStart - 8, ViewpointLibrary().size(), ViewpointLibrary()) == 0;
 	}
 
 	bool IsSimpleName(std::wstring const& value)
@@ -162,6 +187,34 @@ namespace
 
 namespace uve
 {
+	std::vector<ViewpointRules> const& BuiltinViewpoints()
+	{
+		static std::vector<ViewpointRules> const rules{
+			{ ViewpointKind::PartRelationships, L"Part relationships", L"PartRelationshipsView",
+				{ ModelElementKind::PartDefinition, ModelElementKind::PartUsage }, false, true, false, false },
+			{ ViewpointKind::ActivityRelationships, L"Activity relationships", L"ActivityRelationshipsView",
+				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage }, true, false, true, false },
+			{ ViewpointKind::StaticStructure, L"Static structure", L"StaticStructureView",
+				{ ModelElementKind::PartDefinition, ModelElementKind::PartUsage }, false, true, false, false },
+			{ ViewpointKind::Behaviour, L"Behaviour", L"BehaviourView",
+				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage, ModelElementKind::ActionParameter }, true, false, true, true }
+		};
+		return rules;
+	}
+
+	ViewpointRules const& RulesFor(ViewpointKind kind)
+	{
+		auto const& rules = BuiltinViewpoints();
+		auto const found = std::find_if(rules.begin(), rules.end(), [kind](ViewpointRules const& rule) { return rule.kind == kind; });
+		if (found == rules.end()) throw std::invalid_argument("Unknown viewpoint.");
+		return *found;
+	}
+
+	bool IncludesElement(ViewpointRules const& rules, ModelElementKind kind)
+	{
+		return std::find(rules.includedKinds.begin(), rules.includedKinds.end(), kind) != rules.includedKinds.end();
+	}
+
 	void SysMLModel::NewModel()
 	{
 		m_path.clear();
@@ -176,6 +229,47 @@ namespace uve
 		return true;
 	}
 
+	bool SysMLModel::AddView(ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error)
+	{
+		viewId.clear();
+		auto const& rule = RulesFor(viewpoint);
+		if (m_packageInsertOffset == std::wstring::npos)
+		{
+			error = L"A root package with a complete body is required to create a view.";
+			return false;
+		}
+		auto const libraryCount = std::count_if(m_elements.begin(), m_elements.end(), [](ModelElement const& element)
+			{ return element.kind == ModelElementKind::Package && element.name == L"UveViewpoints"; });
+		bool const hasLibrary = std::any_of(m_elements.begin(), m_elements.end(), [this](ModelElement const& element)
+			{ return element.parentId == m_rootPackageId && IsBuiltinLibrary(m_source, element); });
+		if ((!hasLibrary && libraryCount != 0) || libraryCount > 1)
+		{
+			error = L"An existing UveViewpoints package conflicts with the built-in viewpoint definitions.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		std::wstring name = L"View_1";
+		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
+			name = L"View_" + std::to_wstring(n);
+		auto const previous = m_source;
+		std::wstring text;
+		if (!hasLibrary) text += ViewpointLibrary();
+		text += L"    view " + name + L" : UveViewpoints::" + rule.viewDefinition + L";\n";
+		InsertIntoPackage(text);
+		Parse();
+		auto const created = std::find_if(m_views.begin(), m_views.end(), [&name, viewpoint](ModelView const& view)
+			{ return view.name == name && view.viewpoint == viewpoint; });
+		if (created == m_views.end())
+		{
+			m_source = previous;
+			Parse();
+			error = L"The created view could not be parsed; the model was not changed.";
+			return false;
+		}
+		viewId = created->id;
+		return true;
+	}
+
 	bool SysMLModel::AddPackage(std::wstring const& parentId, std::wstring& error)
 	{
 		auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& element)
@@ -185,6 +279,11 @@ namespace uve
 		if (parent == m_elements.end())
 		{
 			error = L"Select a package before adding a nested package.";
+			return false;
+		}
+		if (IsBuiltinLibrary(m_source, *parent))
+		{
+			error = L"The built-in viewpoint definitions cannot be edited through the toolbox.";
 			return false;
 		}
 		auto const tokens = Tokenize(m_source);
@@ -381,7 +480,7 @@ namespace uve
 				error = L"Names must be simple SysML identifiers (letters, digits, or underscores).";
 				return false;
 			}
-			if (element->kind == ModelElementKind::Package)
+			if (element->kind == ModelElementKind::Package || element->kind == ModelElementKind::ViewUsage)
 			{
 				if (std::any_of(m_elements.begin(), m_elements.end(), [&element, &value](ModelElement const& other)
 					{ return other.parentId == element->parentId && other.name == value && other.id != element->id; }))
@@ -393,7 +492,7 @@ namespace uve
 				if (std::any_of(tokens.begin(), tokens.end(), [&element](Token const& token)
 					{ return token.text == element->name && token.begin != element->sourceNameStart; }))
 				{
-					error = L"Package name occurs elsewhere in the source; rename references manually first.";
+					error = L"The name occurs elsewhere in the source; rename references manually first.";
 					return false;
 				}
 			}
@@ -461,6 +560,7 @@ namespace uve
 	std::filesystem::path const& SysMLModel::Path() const noexcept { return m_path; }
 	std::vector<ModelElement> const& SysMLModel::Elements() const noexcept { return m_elements; }
 	std::vector<ModelImport> const& SysMLModel::Imports() const noexcept { return m_imports; }
+	std::vector<ModelView> const& SysMLModel::Views() const noexcept { return m_views; }
 	std::vector<ModelFlow> const& SysMLModel::Flows() const noexcept { return m_flows; }
 	std::vector<std::wstring> const& SysMLModel::Diagnostics() const noexcept { return m_diagnostics; }
 
@@ -495,9 +595,11 @@ namespace uve
 	{
 		m_elements.clear();
 		m_imports.clear();
+		m_views.clear();
 		m_flows.clear();
 		m_diagnostics.clear();
 		m_packageInsertOffset = std::wstring::npos;
+		m_rootPackageId.clear();
 		auto const tokens = Tokenize(m_source);
 		auto const unmatched = (std::numeric_limits<std::size_t>::max)();
 		std::vector<std::size_t> matching(tokens.size(), unmatched);
@@ -586,6 +688,45 @@ namespace uve
 				m_elements.push_back({ id, name, qualifiedName, parentId, ModelElementKind::ActionDefinition, tokens[i + 2].begin, tokens[i + 2].end, {} });
 				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
+			if ((tokens[i].text == L"view" || tokens[i].text == L"viewpoint") && m_source[tokens[i].begin] != L'\'')
+			{
+				bool const isDefinition = tokens[i + 1].text == L"def";
+				auto const nameIndex = i + (isDefinition ? 2 : 1);
+				if (nameIndex >= tokens.size() || !IsSimpleName(tokens[nameIndex].text)) continue;
+				if (!isDefinition && tokens[i].text == L"viewpoint") continue;
+				if (!isDefinition && (nameIndex + 5 >= tokens.size() || tokens[nameIndex + 1].text != L":" ||
+					tokens[nameIndex + 2].text != L"UveViewpoints" || tokens[nameIndex + 3].text != L":" ||
+					tokens[nameIndex + 4].text != L":")) continue;
+				auto package = packages.end();
+				for (auto scope = packages.begin(); scope != packages.end(); ++scope)
+					if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+						(package == packages.end() || scope->open > package->open)) package = scope;
+				auto const parentId = package == packages.end() ? std::wstring{} : package->id;
+				auto const qualifiedName = package == packages.end() ? tokens[nameIndex].text : package->qualifiedName + L"." + tokens[nameIndex].text;
+				auto const kind = !isDefinition ? ModelElementKind::ViewUsage :
+					(tokens[i].text == L"viewpoint" ? ModelElementKind::ViewpointDefinition : ModelElementKind::ViewDefinition);
+				auto const id = ElementId(kind, qualifiedName);
+				if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
+				{
+					m_diagnostics.push_back(L"Duplicate view or viewpoint name: " + qualifiedName);
+					continue;
+				}
+				if (!isDefinition)
+				{
+					auto const& rules = BuiltinViewpoints();
+					auto const rule = std::find_if(rules.begin(), rules.end(), [&tokens, nameIndex](ViewpointRules const& candidate)
+						{ return candidate.viewDefinition == tokens[nameIndex + 5].text; });
+					auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
+						{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
+					if (rule == rules.end() || library == m_elements.end())
+					{
+						m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
+						continue;
+					}
+					m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
+				}
+				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+			}
 		}
 
 		for (std::size_t i = 0; i < tokens.size(); ++i)
@@ -658,7 +799,8 @@ namespace uve
 			auto const nameToken = std::find_if(tokens.begin(), tokens.end(), [&element](Token const& token) { return token.begin == element.sourceNameStart; });
 			if (nameToken == tokens.end()) continue;
 			auto const nameIndex = static_cast<std::size_t>(std::distance(tokens.begin(), nameToken));
-			element.properties.push_back({ L"name", L"Name", element.name, ModelPropertyType::Text, true, element.sourceNameStart, element.sourceNameEnd });
+			bool const editableName = element.kind != ModelElementKind::ViewDefinition && element.kind != ModelElementKind::ViewpointDefinition;
+			element.properties.push_back({ L"name", L"Name", element.name, editableName ? ModelPropertyType::Text : ModelPropertyType::ReadOnly, editableName, element.sourceNameStart, element.sourceNameEnd });
 			element.properties.push_back({ L"metaclass", L"SysMLv2 Type", KindName(element.kind), ModelPropertyType::ReadOnly, false, 0, 0 });
 			element.properties.push_back({ L"qualifiedName", L"Qualified Name", element.qualifiedName, ModelPropertyType::ReadOnly, false, 0, 0 });
 			element.properties.push_back({ L"visibility", L"Visibility", element.visibility, ModelPropertyType::ReadOnly, false, 0, 0 });
@@ -750,6 +892,8 @@ namespace uve
 			if (closeIndex == unmatched) continue;
 			for (std::size_t i = openIndex + 1; i + 3 < closeIndex; ++i)
 			{
+				if (std::any_of(actions.begin(), actions.end(), [&scope, &tokens, i](Scope const& other)
+					{ return other.open > scope.open && other.close < scope.close && other.open < tokens[i].begin && tokens[i].begin < other.close; })) continue;
 				if (tokens[i].text == L"first" && tokens[i + 2].text == L"then")
 				{
 					auto from = tokens[i + 1].text;
@@ -757,9 +901,13 @@ namespace uve
 					while (j < closeIndex)
 					{
 						auto const found = childIds.find(scope.id + L"|" + from);
-						if (found == childIds.end() || tokens[j].text.empty() || tokens[j].text == L";" || tokens[j].text == L"{") break;
+						if (tokens[j].text.empty() || tokens[j].text == L";" || tokens[j].text == L"{") break;
 						auto const target = childIds.find(scope.id + L"|" + tokens[j].text);
-						if (target == childIds.end()) break;
+						if (found == childIds.end() || target == childIds.end())
+						{
+							m_diagnostics.push_back(L"Unresolved relationship: " + from + L" then " + tokens[j].text);
+							break;
+						}
 						m_flows.push_back({ scope.id + L"|" + from + L"|" + tokens[j].text, from + L"To" + tokens[j].text, found->second, target->second, L"succession", L"" });
 						from = tokens[j].text;
 						if (j + 1 < closeIndex && tokens[j + 1].text == L"then") j += 2;
@@ -769,6 +917,7 @@ namespace uve
 				}
 
 				auto const isSuccessionFlow = tokens[i].text == L"succession" && i + 1 < closeIndex && tokens[i + 1].text == L"flow";
+				if (tokens[i].text == L"flow" && i > openIndex && tokens[i - 1].text == L"succession") continue;
 				if (tokens[i].text != L"flow" && tokens[i].text != L"message" && !isSuccessionFlow) continue;
 				auto const flowKind = tokens[i].text == L"message" ? L"message" : isSuccessionFlow ? L"succession-flow" : L"flow";
 				auto cursor = i + (isSuccessionFlow ? 2 : 1);
@@ -794,7 +943,11 @@ namespace uve
 				auto const targetName = tokens[cursor].text;
 				auto const source = childIds.find(scope.id + L"|" + sourceName);
 				auto const target = childIds.find(scope.id + L"|" + targetName);
-				if (source == childIds.end() || target == childIds.end()) continue;
+				if (source == childIds.end() || target == childIds.end())
+				{
+					m_diagnostics.push_back(L"Unresolved relationship: " + sourceName + L" to " + targetName);
+					continue;
+				}
 				if (flowName.empty()) flowName = sourceName + L"To" + targetName;
 				m_flows.push_back({ scope.id + L"|" + flowName, flowName, source->second, target->second, flowKind, payload });
 			}
@@ -931,6 +1084,10 @@ namespace uve
 				return other.open < scope.open && scope.open < other.close;
 			});
 		});
-		if (rootPackage != packages.end()) m_packageInsertOffset = rootPackage->close;
+		if (rootPackage != packages.end())
+		{
+			m_packageInsertOffset = rootPackage->close;
+			m_rootPackageId = rootPackage->id;
+		}
 	}
 }
