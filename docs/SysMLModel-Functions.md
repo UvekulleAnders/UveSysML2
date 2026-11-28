@@ -14,10 +14,12 @@
 | `AddPart()` | Inserts a uniquely named part definition and a usage typed by that definition into the current root package, then reparses. |
 | `AddActionFlow()` | Inserts an action definition with two action steps and a `first … then …` succession, then reparses. |
 | `AddActionParameter(actionId)` | Adds a generated `in item input_N;` parameter to the selected action definition or action usage. Returns `false` when the ID is not a parsed action. |
+| `AddPackage(parentId, error)` | Adds a uniquely named package inside a selected named package, converting a semicolon body to a block if necessary. Fails without editing when the parent or body is unsupported. |
 | `SetProperty(elementId, propertyKey, value, idChanges, error)` | Validates and edits a supported property in the source, reparses, and returns ID remappings when a name change changes the name-derived model ID. Editable properties currently include element `name`, definition `abstract`, and part-usage `type`. |
 | `Source()` | Returns the current SysML source text. |
 | `Path()` | Returns the current file path, or an empty path for an unsaved model. |
 | `Elements()` | Returns parsed elements. Each includes its kind, name, qualified name, owner ID, source name range, and exposed properties. |
+| `Imports()` | Returns package imports, their visibility, direct targets and resolved member IDs, or a diagnostic when resolution is unsupported or unsuccessful. |
 | `Flows()` | Returns parsed succession and explicit flow/message relationships with source/target IDs, kind, and optional payload text. |
 | `Diagnostics()` | Returns parser diagnostics, currently including unmatched/unclosed braces. |
 
@@ -40,6 +42,20 @@
 - `ModelElementKind` distinguishes package, part definition/usage, action definition/usage, and action parameter.
 - `ModelProperty` describes a property shown by the UI and records whether it is editable and which source span it occupies.
 - `ModelFlow` stores relationship identity, name, source and target element IDs, flow kind, and payload text.
+- `ModelImport` stores a direct member or namespace wildcard import and its open-file resolution result. `resolved` distinguishes an empty wildcard result from an unresolved import.
+
+## Package support and extension plan
+
+The explorer shows named packages, including nested packages and semicolon declarations. Select a package and use **Add Package** to create a child; rename a package through Properties. Renaming is conservatively refused if its current name appears elsewhere in the source, because reference rewriting is not implemented. Package names must be supported simple identifiers.
+
+Imports directly owned by a package or the root namespace appear in the explorer. Direct qualified member imports and `::*` namespace imports are resolved against parsed elements in the open file only. Wildcard imports expose directly owned visible members, not descendants or transitive imports; private and protected members are conservatively excluded outside their owning namespace. A tooltip lists resolved members or explains why an import is unresolved. Import resolution does not yet bind type references, re-export public imports, or validate full SysML visibility semantics. Unsupported `all`, recursive and filtered imports are reported rather than resolved. External and standard-library imports remain unresolved; opening a file does not scan other files.
+
+To extend support:
+
+1. Replace token heuristics with a grammar-aware, source-positioned parser; cover anonymous packages, short and quoted names, metadata and malformed input with conformance fixtures.
+2. Introduce explicit namespace membership and name-resolution models, then implement aliases, recursive and filtered imports, re-exports, protected visibility, ambiguity and cycles against the SysML/KerML specifications.
+3. Add an explicit project/library configuration and multi-file index before resolving external imports, while keeping only one document open for editing. Surface diagnostics and refresh resolution when indexed files change.
+4. Implement reference-aware, atomic rename and package editing with stable identities and round-trip tests before enabling broader refactoring.
 
 ## Current limitations
 

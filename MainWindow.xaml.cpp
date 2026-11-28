@@ -121,7 +121,9 @@ namespace winrt::UveSysML2::implementation
         }
         else
         {
-            SetStatus(L"Opened " + path.filename().wstring());
+            auto message = L"Opened " + path.filename().wstring();
+            if (!m_model.Diagnostics().empty()) message += L". " + m_model.Diagnostics().front();
+            SetStatus(message);
         }
         m_isDirty = false;
         RenderModel();
@@ -148,6 +150,19 @@ namespace winrt::UveSysML2::implementation
         m_isDirty = true;
         RenderModel();
         SetStatus(L"Part definition and usage added. Save the model to write the .sysml file.");
+    }
+
+    void MainWindow::OnAddPackageClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        std::wstring error;
+        if (!m_model.AddPackage(m_selectedElementId, error))
+        {
+            SetStatus(error);
+            return;
+        }
+        m_isDirty = true;
+        RenderModel();
+        SetStatus(L"Package added. Save the model to persist the SysML source.");
     }
 
     void MainWindow::OnAddActionFlowClicked(IInspectable const&, RoutedEventArgs const&)
@@ -210,15 +225,20 @@ namespace winrt::UveSysML2::implementation
         return true;
     }
 
-    void MainWindow::OnExplorerSelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
+    void MainWindow::OnExplorerSelectionChanged(TreeView const&, TreeViewSelectionChangedEventArgs const&)
     {
         if (m_isUpdatingUI) return;
-        auto const selected = ModelExplorer().SelectedItem();
+        auto const selected = ModelExplorer().SelectedNode();
         if (!selected) return;
-        auto const item = selected.try_as<FrameworkElement>();
+        auto const item = selected.Content().try_as<FrameworkElement>();
         if (!item) return;
         auto const tag = item.Tag();
-        if (!tag) return;
+        if (!tag)
+        {
+            m_selectedElementId.clear();
+            RenderProperties();
+            return;
+        }
         auto const elementId = unbox_value<hstring>(tag);
         SelectElement(std::wstring(elementId.c_str()));
     }
@@ -330,66 +350,95 @@ namespace winrt::UveSysML2::implementation
     void MainWindow::RenderModel()
     {
         m_isUpdatingUI = true;
-        ModelExplorer().Items().Clear();
+        ModelExplorer().RootNodes().Clear();
         DiagramCanvas().Children().Clear();
         std::unordered_map<std::wstring, uve::ElementPosition> positions;
         std::size_t order{};
         bool selectedElementFound{};
 
-        std::function<void(Controls::TreeViewItem const&, std::wstring const&)> appendChildren;
-        appendChildren = [this, &appendChildren, &selectedElementFound, &positions, &order](Controls::TreeViewItem const& parentItem, std::wstring const& parentId)
+        auto appendImports = [this](auto const& nodes, std::wstring const& ownerId)
+        {
+            for (auto const& entry : m_model.Imports())
+            {
+                if (entry.ownerId != ownerId) continue;
+                TextBlock header;
+                auto label = entry.declaration;
+                label += entry.resolved ? L" (resolved)" : L" (unresolved)";
+                header.Text(hstring{ label });
+                header.TextWrapping(TextWrapping::Wrap);
+                auto detail = entry.diagnostic;
+                if (entry.resolved)
+                {
+                    detail = L"Members resolved in the open file:";
+                    if (entry.resolvedIds.empty()) detail += L" (none)";
+                    for (auto const& id : entry.resolvedIds)
+                    {
+                        auto const member = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&id](uve::ModelElement const& element) { return element.id == id; });
+                        if (member != m_model.Elements().end()) detail += L"\n" + member->qualifiedName;
+                    }
+                }
+                ToolTipService::SetToolTip(header, box_value(hstring{ detail }));
+                TreeViewNode node;
+                node.Content(header);
+                nodes.Append(node);
+            }
+        };
+
+        std::function<void(TreeViewNode const&, std::wstring const&)> appendChildren;
+        appendChildren = [this, &appendChildren, &selectedElementFound, &appendImports](TreeViewNode const& parentItem, std::wstring const& parentId)
         {
             for (auto const& element : m_model.Elements())
             {
                 if (element.parentId != parentId) continue;
 
-                auto label = KindLabel(element.kind) + L"  " + element.qualifiedName;
-                Controls::TreeViewItem node;
+                auto label = element.kind == uve::ModelElementKind::Package
+                    ? L"[Package] " + element.name
+                    : KindLabel(element.kind) + L"  " + element.name;
+                TreeViewNode node;
                 TextBlock header;
                 header.Text(hstring{ label });
                 header.TextWrapping(TextWrapping::Wrap);
                 node.Content(header);
-                node.Tag(box_value(hstring{ element.id }));
+                header.Tag(box_value(hstring{ element.id }));
                 node.IsExpanded(true);
-                parentItem.Items().Append(node);
+                parentItem.Children().Append(node);
 
                 if (element.id == m_selectedElementId)
                 {
-                    ModelExplorer().SelectedItem(node);
+                    ModelExplorer().SelectedNode(node);
                     selectedElementFound = true;
                 }
 
                 appendChildren(node, element.id);
-
-                auto const position = m_layout.Position(element.id, order++);
-                positions.emplace(element.id, position);
             }
+            appendImports(parentItem.Children(), parentId);
         };
 
         for (auto const& element : m_model.Elements())
         {
+            positions.emplace(element.id, m_layout.Position(element.id, order++));
             if (!element.parentId.empty()) continue;
 
-            auto label = KindLabel(element.kind) + L"  " + element.qualifiedName;
-            Controls::TreeViewItem rootNode;
+            auto label = element.kind == uve::ModelElementKind::Package
+                ? L"[Package] " + element.name
+                : KindLabel(element.kind) + L"  " + element.name;
+            TreeViewNode rootNode;
             TextBlock header;
             header.Text(hstring{ label });
             header.TextWrapping(TextWrapping::Wrap);
             rootNode.Content(header);
-            rootNode.Tag(box_value(hstring{ element.id }));
+            header.Tag(box_value(hstring{ element.id }));
             rootNode.IsExpanded(true);
-            ModelExplorer().Items().Append(rootNode);
+            ModelExplorer().RootNodes().Append(rootNode);
             if (element.id == m_selectedElementId)
             {
-                ModelExplorer().SelectedItem(rootNode);
+                ModelExplorer().SelectedNode(rootNode);
                 selectedElementFound = true;
             }
 
             appendChildren(rootNode, element.id);
-
-            auto const position = m_layout.Position(element.id, order++);
-            positions.emplace(element.id, position);
         }
+        appendImports(ModelExplorer().RootNodes(), L"");
 
         for (auto const& flow : m_model.Flows())
         {

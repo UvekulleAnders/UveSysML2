@@ -146,8 +146,8 @@ namespace uve
 			auto const position = m_positions.find(oldId);
 			if (position == m_positions.end()) continue;
 			auto const value = position->second;
-			m_positions.insert_or_assign(newId, value);
 			m_positions.erase(position);
+			m_positions.insert_or_assign(newId, value);
 		}
 	}
 

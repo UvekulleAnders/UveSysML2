@@ -50,6 +50,74 @@ namespace
 		FindElement(model, uve::ModelElementKind::ActionUsage, L"step");
 	}
 
+	void ParserRecognizesNestedPackages()
+	{
+		uve::SysMLModel model;
+		Require(model.LoadText(L"package Outer { package Inner { part def Engine; } }"), "LoadText should accept nested packages.");
+		auto const& outer = FindElement(model, uve::ModelElementKind::Package, L"Outer");
+		auto const& inner = FindElement(model, uve::ModelElementKind::Package, L"Inner");
+		auto const& engine = FindElement(model, uve::ModelElementKind::PartDefinition, L"Engine");
+		Require(inner.parentId == outer.id, "Nested package should be owned by the outer package.");
+		Require(engine.parentId == inner.id, "Element should be owned by the innermost package.");
+		Require(inner.qualifiedName == L"Outer.Inner", "Nested package should have a qualified name.");
+		Require(engine.qualifiedName == L"Outer.Inner.Engine", "Nested element should have a qualified name.");
+	}
+
+	void PackageCreationAndRename()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { package Empty; package Other; }");
+		auto const emptyId = FindElement(model, uve::ModelElementKind::Package, L"Empty").id;
+		std::wstring error;
+		Require(model.AddPackage(emptyId, error), "A nested package can be added to a semicolon package.");
+		auto const& child = FindElement(model, uve::ModelElementKind::Package, L"Package_1");
+		Require(child.parentId == emptyId, "New package should belong to selected package.");
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		Require(!model.SetProperty(emptyId, L"name", L"Other", changes, error), "A package cannot be renamed to a sibling's name.");
+		Require(model.SetProperty(emptyId, L"name", L"Changed", changes, error), "Unreferenced package can be renamed.");
+		Require(FindElement(model, uve::ModelElementKind::Package, L"Package_1").qualifiedName == L"Root.Changed.Package_1", "Renaming a package updates descendant identity.");
+		Require(changes.size() == 2, "Rename should remap package and descendant IDs.");
+		Require(!model.AddPackage(L"missing", error), "Unknown parent must be rejected.");
+	}
+
+	void ImportsResolveVisibleMembersInOpenFile()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Library { part def Public; private abstract part def Hidden; package Nested; } "
+			L"package Client { private import Library::*; public import Library::Public; private import Library::Hidden; private import External::*; }");
+		auto const& imports = model.Imports();
+		Require(imports.size() == 4, "All direct imports should be represented.");
+		Require(imports[0].resolved && imports[0].wildcard && imports[0].resolvedIds.size() == 2, "Wildcard should resolve public members and exclude private members.");
+		Require(imports[1].resolved && imports[1].resolvedIds.size() == 1 && imports[1].visibility == L"public", "Visible member import should resolve.");
+		Require(!imports[2].resolved && !imports[2].diagnostic.empty(), "Private member should not resolve outside its owner.");
+		Require(!imports[3].resolved && !imports[3].diagnostic.empty(), "External target should remain unresolved.");
+	}
+
+	void ImportsRespectPackageVisibilityAndNearestScope()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Outer { private package Secret { part def Item; } package Client { private import Secret::Item; } } "
+			L"package Other { private import Outer::Secret::Item; }");
+		auto const& imports = model.Imports();
+		Require(imports.size() == 2, "Both imports should be parsed.");
+		Require(imports[0].resolved && imports[0].resolvedIds.size() == 1, "Import should find the nearest enclosing namespace.");
+		Require(!imports[1].resolved && !imports[1].diagnostic.empty(), "A private package should prevent outside access to its members.");
+	}
+
+	void UnsupportedImportsAndReferencedPackageRenameAreSafe()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Library { package Nested; } package Client { private import Library::*::**; private import Library::Nested; }");
+		Require(model.Imports().size() == 2 && !model.Imports()[0].resolved && !model.Imports()[0].diagnostic.empty(), "Unsupported recursive import should not be reported as resolved.");
+		Require(model.Imports()[0].declaration == L"private import Library::*::**", "Unsupported import should retain its original declaration.");
+		auto const id = FindElement(model, uve::ModelElementKind::Package, L"Library").id;
+		auto const before = model.Source();
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		std::wstring error;
+		Require(!model.SetProperty(id, L"name", L"Renamed", changes, error), "Renaming a referenced package must not break imports.");
+		Require(model.Source() == before && !error.empty(), "Rejected rename must leave the source unchanged.");
+	}
+
 	void ParserReportsUnbalancedBraces()
 	{
 		uve::SysMLModel model;
@@ -159,6 +227,11 @@ int main()
 	std::vector<Test> const tests{
 		{ "NewModelHasRootPackage", NewModelHasRootPackage },
 		{ "ParserRecognizesPartsActionsAndOwnedParameters", ParserRecognizesPartsActionsAndOwnedParameters },
+		{ "ParserRecognizesNestedPackages", ParserRecognizesNestedPackages },
+		{ "PackageCreationAndRename", PackageCreationAndRename },
+		{ "ImportsResolveVisibleMembersInOpenFile", ImportsResolveVisibleMembersInOpenFile },
+		{ "ImportsRespectPackageVisibilityAndNearestScope", ImportsRespectPackageVisibilityAndNearestScope },
+		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
 		{ "AddActionFlowCreatesOrderedSteps", AddActionFlowCreatesOrderedSteps },

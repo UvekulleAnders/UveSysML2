@@ -24,6 +24,7 @@ namespace
 		std::size_t close{};
 		std::wstring name;
 		std::wstring id;
+		std::wstring qualifiedName;
 	};
 
 	std::vector<Token> Tokenize(std::wstring const& source)
@@ -115,6 +116,14 @@ namespace
 		});
 	}
 
+	std::wstring VisibilityBefore(std::vector<Token> const& tokens, std::size_t keywordIndex)
+	{
+		while (keywordIndex > 0 && tokens[keywordIndex - 1].text == L"abstract") --keywordIndex;
+		if (keywordIndex > 0 && (tokens[keywordIndex - 1].text == L"private" || tokens[keywordIndex - 1].text == L"protected"))
+			return tokens[keywordIndex - 1].text;
+		return L"public";
+	}
+
 	bool IsQualifiedName(std::wstring const& value)
 	{
 		std::size_t start{};
@@ -163,6 +172,60 @@ namespace uve
 	bool SysMLModel::LoadText(std::wstring source)
 	{
 		m_source = std::move(source);
+		Parse();
+		return true;
+	}
+
+	bool SysMLModel::AddPackage(std::wstring const& parentId, std::wstring& error)
+	{
+		auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& element)
+		{
+			return element.id == parentId && element.kind == ModelElementKind::Package;
+		});
+		if (parent == m_elements.end())
+		{
+			error = L"Select a package before adding a nested package.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		auto const name = std::find_if(tokens.begin(), tokens.end(), [&parent](Token const& token) { return token.begin == parent->sourceNameStart; });
+		if (name == tokens.end() || name + 1 == tokens.end())
+		{
+			error = L"Could not locate the selected package body.";
+			return false;
+		}
+		auto const body = name + 1;
+		std::wstring newName = L"Package_1";
+		for (std::size_t n = 2; std::any_of(m_elements.begin(), m_elements.end(), [&parentId, &newName](ModelElement const& element)
+			{ return element.parentId == parentId && element.name == newName; }); ++n)
+		{
+			newName = L"Package_" + std::to_wstring(n);
+		}
+		if (body->text == L";")
+		{
+			m_source.replace(body->begin, body->end - body->begin, L" {\n    package " + newName + L";\n}");
+		}
+		else if (body->text == L"{")
+		{
+			std::size_t depth{};
+			auto close = body;
+			for (; close != tokens.end(); ++close)
+			{
+				if (close->text == L"{") ++depth;
+				else if (close->text == L"}" && --depth == 0) break;
+			}
+			if (close == tokens.end())
+			{
+				error = L"The selected package has an unclosed body.";
+				return false;
+			}
+			m_source.insert(close->begin, L"\n    package " + newName + L";\n");
+		}
+		else
+		{
+			error = L"This package declaration is not supported for editing.";
+			return false;
+		}
 		Parse();
 		return true;
 	}
@@ -318,6 +381,22 @@ namespace uve
 				error = L"Names must be simple SysML identifiers (letters, digits, or underscores).";
 				return false;
 			}
+			if (element->kind == ModelElementKind::Package)
+			{
+				if (std::any_of(m_elements.begin(), m_elements.end(), [&element, &value](ModelElement const& other)
+					{ return other.parentId == element->parentId && other.name == value && other.id != element->id; }))
+				{
+					error = L"An element with that name already exists in this package.";
+					return false;
+				}
+				auto const tokens = Tokenize(m_source);
+				if (std::any_of(tokens.begin(), tokens.end(), [&element](Token const& token)
+					{ return token.text == element->name && token.begin != element->sourceNameStart; }))
+				{
+					error = L"Package name occurs elsewhere in the source; rename references manually first.";
+					return false;
+				}
+			}
 		}
 		else if (propertyKey == L"type")
 		{
@@ -381,6 +460,7 @@ namespace uve
 	std::wstring const& SysMLModel::Source() const noexcept { return m_source; }
 	std::filesystem::path const& SysMLModel::Path() const noexcept { return m_path; }
 	std::vector<ModelElement> const& SysMLModel::Elements() const noexcept { return m_elements; }
+	std::vector<ModelImport> const& SysMLModel::Imports() const noexcept { return m_imports; }
 	std::vector<ModelFlow> const& SysMLModel::Flows() const noexcept { return m_flows; }
 	std::vector<std::wstring> const& SysMLModel::Diagnostics() const noexcept { return m_diagnostics; }
 
@@ -414,6 +494,7 @@ namespace uve
 	void SysMLModel::Parse()
 	{
 		m_elements.clear();
+		m_imports.clear();
 		m_flows.clear();
 		m_diagnostics.clear();
 		m_packageInsertOffset = std::wstring::npos;
@@ -443,37 +524,67 @@ namespace uve
 		std::vector<Scope> actions;
 		for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
 		{
-			if (tokens[i].text == L"package")
+			if (tokens[i].text == L"package" && m_source[tokens[i].begin] != L'\'')
 			{
-				for (std::size_t j = i + 1; j < tokens.size(); ++j)
+				auto const nameIndex = i + 1;
+				if (!IsSimpleName(tokens[nameIndex].text) || nameIndex + 1 >= tokens.size() ||
+					(tokens[nameIndex + 1].text != L"{" && tokens[nameIndex + 1].text != L";"))
 				{
-					if (tokens[j].text == L";") break;
-					if (tokens[j].text == L"{" && matching[j] != unmatched)
+					m_diagnostics.push_back(L"Unsupported or malformed package declaration.");
+					continue;
+				}
+				auto const j = nameIndex + 1;
+				if (tokens[j].text == L";" || matching[j] != unmatched)
+				{
+					auto const name = tokens[nameIndex].text;
+					std::wstring parentId;
+					std::wstring qualifiedName = name;
+					auto parentPackage = packages.end();
+					for (auto scope = packages.begin(); scope != packages.end(); ++scope)
 					{
-						auto const close = matching[j];
-						auto const name = tokens[i + 1].text;
-						auto const id = ElementId(ModelElementKind::Package, name);
-						packages.push_back({ tokens[j].begin, tokens[close].begin, name, id });
-						m_elements.push_back({ id, name, name, L"", ModelElementKind::Package, tokens[i + 1].begin, tokens[i + 1].end, {} });
-						break;
+						if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+							(parentPackage == packages.end() || scope->open > parentPackage->open))
+						{
+							parentPackage = scope;
+						}
 					}
+					if (parentPackage != packages.end())
+					{
+						parentId = parentPackage->id;
+						qualifiedName = parentPackage->qualifiedName + L"." + name;
+					}
+					auto const id = ElementId(ModelElementKind::Package, qualifiedName);
+					if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
+					{
+						m_diagnostics.push_back(L"Duplicate package name: " + qualifiedName);
+						continue;
+					}
+					if (tokens[j].text == L"{") packages.push_back({ tokens[j].begin, tokens[matching[j]].begin, name, id, qualifiedName });
+					m_elements.push_back({ id, name, qualifiedName, parentId, ModelElementKind::Package, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+					m_elements.back().visibility = VisibilityBefore(tokens, i);
 				}
 			}
 			if (tokens[i].text == L"action" && tokens[i + 1].text == L"def" && i + 2 < tokens.size())
 			{
 				auto const name = tokens[i + 2].text;
-				auto const package = std::find_if(packages.begin(), packages.end(), [position = tokens[i].begin](Scope const& scope)
+				auto package = packages.end();
+				for (auto scope = packages.begin(); scope != packages.end(); ++scope)
 				{
-					return scope.open < position && position < scope.close;
-				});
+					if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+						(package == packages.end() || scope->open > package->open))
+					{
+						package = scope;
+					}
+				}
 				auto const parentId = package == packages.end() ? std::wstring{} : package->id;
-				auto const qualifiedName = package == packages.end() ? name : package->name + L"." + name;
+				auto const qualifiedName = package == packages.end() ? name : package->qualifiedName + L"." + name;
 				auto const id = ElementId(ModelElementKind::ActionDefinition, qualifiedName);
 				if (i + 3 < tokens.size() && tokens[i + 3].text == L"{" && matching[i + 3] != unmatched)
 				{
-					actions.push_back({ tokens[i + 3].begin, tokens[matching[i + 3]].begin, name, id });
+					actions.push_back({ tokens[i + 3].begin, tokens[matching[i + 3]].begin, name, id, qualifiedName });
 				}
 				m_elements.push_back({ id, name, qualifiedName, parentId, ModelElementKind::ActionDefinition, tokens[i + 2].begin, tokens[i + 2].end, {} });
+				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
 		}
 
@@ -509,7 +620,7 @@ namespace uve
 			else if (package != packages.end())
 			{
 				parentId = package->id;
-				qualifiedName = package->name + L"." + tokens[nameIndex].text;
+				qualifiedName = package->qualifiedName + L"." + tokens[nameIndex].text;
 			}
 			else
 			{
@@ -522,6 +633,7 @@ namespace uve
 			if (std::none_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
 			{
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
 		}
 
@@ -537,8 +649,8 @@ namespace uve
 				return scope.open < position && position < scope.close;
 			});
 			if (parent == actions.end()) continue;
-			auto const qualifiedName = parent->name + L"." + tokens[nameIndex].text;
-			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName) });
+			auto const qualifiedName = parent->qualifiedName + L"." + tokens[nameIndex].text;
+			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName), qualifiedName });
 		}
 
 		for (auto& element : m_elements)
@@ -549,6 +661,7 @@ namespace uve
 			element.properties.push_back({ L"name", L"Name", element.name, ModelPropertyType::Text, true, element.sourceNameStart, element.sourceNameEnd });
 			element.properties.push_back({ L"metaclass", L"SysMLv2 Type", KindName(element.kind), ModelPropertyType::ReadOnly, false, 0, 0 });
 			element.properties.push_back({ L"qualifiedName", L"Qualified Name", element.qualifiedName, ModelPropertyType::ReadOnly, false, 0, 0 });
+			element.properties.push_back({ L"visibility", L"Visibility", element.visibility, ModelPropertyType::ReadOnly, false, 0, 0 });
 			if (!element.parentId.empty())
 			{
 				auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&element](ModelElement const& candidate) { return candidate.id == element.parentId; });
@@ -601,7 +714,7 @@ namespace uve
 					auto nameIndex = index + 1;
 					if (tokens[nameIndex].text == L"item" || tokens[nameIndex].text == L"attribute" || tokens[nameIndex].text == L"ref") ++nameIndex;
 					if (nameIndex >= closeIndex || !IsSimpleName(tokens[nameIndex].text)) continue;
-					auto const qualifiedName = scope.name + L"." + tokens[nameIndex].text;
+					auto const qualifiedName = scope.qualifiedName + L"." + tokens[nameIndex].text;
 				ModelElement parameter{ ElementId(ModelElementKind::ActionParameter, qualifiedName), tokens[nameIndex].text, qualifiedName, scope.id, ModelElementKind::ActionParameter, tokens[nameIndex].begin, tokens[nameIndex].end, {} };
 					parameter.properties.push_back({ L"name", L"Name", parameter.name, ModelPropertyType::Text, true, parameter.sourceNameStart, parameter.sourceNameEnd });
 					parameter.properties.push_back({ L"metaclass", L"SysMLv2 Type", L"action-parameter", ModelPropertyType::ReadOnly, false, 0, 0 });
@@ -685,6 +798,130 @@ namespace uve
 				if (flowName.empty()) flowName = sourceName + L"To" + targetName;
 				m_flows.push_back({ scope.id + L"|" + flowName, flowName, source->second, target->second, flowKind, payload });
 			}
+		}
+
+		for (std::size_t i = 0; i < tokens.size(); ++i)
+		{
+			if (tokens[i].text != L"import" || m_source[tokens[i].begin] == L'\'') continue;
+			auto owner = packages.end();
+			for (auto scope = packages.begin(); scope != packages.end(); ++scope)
+			{
+				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+					(owner == packages.end() || scope->open > owner->open)) owner = scope;
+			}
+			ModelImport entry;
+			if (owner != packages.end()) entry.ownerId = owner->id;
+			entry.visibility = i > 0 && (tokens[i - 1].text == L"public" || tokens[i - 1].text == L"private" || tokens[i - 1].text == L"protected")
+				? tokens[i - 1].text : L"unspecified";
+			auto const declarationStart = entry.visibility == L"unspecified" ? tokens[i].begin : tokens[i - 1].begin;
+			auto declarationEnd = i + 1;
+			while (declarationEnd < tokens.size() && tokens[declarationEnd].text != L";" && tokens[declarationEnd].text != L"}") ++declarationEnd;
+			auto const end = declarationEnd == tokens.size() ? m_source.size() : tokens[declarationEnd].begin;
+			entry.declaration = m_source.substr(declarationStart, end - declarationStart);
+			auto cursor = i + 1;
+			bool unsupported = false;
+			if (cursor < tokens.size() && tokens[cursor].text == L"all")
+			{
+				unsupported = true;
+				++cursor;
+			}
+			while (cursor < tokens.size() && tokens[cursor].text != L";" && tokens[cursor].text != L"}")
+			{
+				if (!IsSimpleName(tokens[cursor].text))
+				{
+					unsupported = true;
+					break;
+				}
+				if (!entry.target.empty()) entry.target += L"::";
+				entry.target += tokens[cursor++].text;
+				if (cursor + 1 >= tokens.size() || tokens[cursor].text != L":" || tokens[cursor + 1].text != L":") break;
+				cursor += 2;
+				if (cursor < tokens.size() && tokens[cursor].text == L"*")
+				{
+					entry.wildcard = true;
+					++cursor;
+					break;
+				}
+			}
+			if (entry.target.empty() || cursor >= tokens.size() || tokens[cursor].text != L";") unsupported = true;
+			{
+				int depth = 0;
+				auto const start = owner == packages.end() ? std::wstring::npos : owner->open;
+				for (auto const& token : tokens)
+				{
+					if ((start != std::wstring::npos && token.begin <= start) || token.begin >= tokens[i].begin) continue;
+					if (token.text == L"{") ++depth;
+					else if (token.text == L"}") --depth;
+				}
+				if (depth != 0) unsupported = true;
+			}
+			if (unsupported)
+			{
+				entry.diagnostic = L"Unsupported or malformed import; only direct member and namespace wildcard imports are supported.";
+			}
+			else
+			{
+				auto targetName = entry.target;
+				for (std::size_t pos = 0; (pos = targetName.find(L"::", pos)) != std::wstring::npos;) targetName.replace(pos++, 2, L".");
+				auto context = entry.ownerId;
+				auto isInside = [this](std::wstring const& ownerId, std::wstring current)
+				{
+					while (!current.empty())
+					{
+						if (current == ownerId) return true;
+						auto const found = std::find_if(m_elements.begin(), m_elements.end(), [&current](ModelElement const& element) { return element.id == current; });
+						if (found == m_elements.end()) break;
+						current = found->parentId;
+					}
+					return ownerId.empty();
+				};
+				ModelElement const* target = nullptr;
+				bool ambiguous = false;
+				for (;;)
+				{
+					std::wstring candidate = targetName;
+					if (!context.empty())
+					{
+						auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&context](ModelElement const& element) { return element.id == context; });
+						if (parent != m_elements.end()) candidate = parent->qualifiedName + L"." + targetName;
+					}
+					for (auto const& element : m_elements)
+					{
+						if (element.qualifiedName != candidate || (entry.wildcard && element.kind != ModelElementKind::Package)) continue;
+						if (target) ambiguous = true;
+						else target = &element;
+					}
+					if (target || context.empty()) break;
+					auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&context](ModelElement const& element) { return element.id == context; });
+					context = parent == m_elements.end() ? L"" : parent->parentId;
+				}
+				bool accessible = target != nullptr;
+				for (auto current = target; current; )
+				{
+					if (current->visibility != L"public" && !isInside(current->parentId, entry.ownerId)) accessible = false;
+					auto const parentId = current->parentId;
+					auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& element) { return element.id == parentId; });
+					current = parent == m_elements.end() ? nullptr : &*parent;
+				}
+				if (ambiguous) entry.diagnostic = L"Ambiguous import target: " + entry.target;
+				else if (!target) entry.diagnostic = L"Import target not found in the open file: " + entry.target;
+				else if (!accessible) entry.diagnostic = L"Import target is not visible: " + entry.target;
+				else
+				{
+					entry.resolved = true;
+					if (entry.wildcard)
+					{
+						for (auto const& member : m_elements)
+						{
+							if (member.parentId == target->id && (member.visibility == L"public" || isInside(target->id, entry.ownerId)))
+								entry.resolvedIds.push_back(member.id);
+						}
+					}
+					else entry.resolvedIds.push_back(target->id);
+				}
+			}
+			if (!entry.diagnostic.empty()) m_diagnostics.push_back(entry.diagnostic);
+			m_imports.push_back(std::move(entry));
 		}
 
 		auto rootPackage = std::find_if(packages.begin(), packages.end(), [&packages](Scope const& scope)

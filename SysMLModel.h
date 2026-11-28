@@ -47,6 +47,19 @@ namespace uve
 		std::size_t sourceNameStart{};
 		std::size_t sourceNameEnd{};
 		std::vector<ModelProperty> properties;
+		std::wstring visibility{ L"public" };
+	};
+
+	struct ModelImport
+	{
+		std::wstring ownerId;
+		std::wstring declaration;
+		std::wstring target;
+		std::wstring visibility;
+		bool wildcard{};
+		bool resolved{};
+		std::vector<std::wstring> resolvedIds;
+		std::wstring diagnostic;
 	};
 
 	struct ModelFlow
@@ -70,11 +83,13 @@ namespace uve
 		bool AddPart();
 		bool AddActionFlow();
 		bool AddActionParameter(std::wstring const& actionId);
+		bool AddPackage(std::wstring const& parentId, std::wstring& error);
 		bool SetProperty(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error);
 
 		std::wstring const& Source() const noexcept;
 		std::filesystem::path const& Path() const noexcept;
 		std::vector<ModelElement> const& Elements() const noexcept;
+		std::vector<ModelImport> const& Imports() const noexcept;
 		std::vector<ModelFlow> const& Flows() const noexcept;
 		std::vector<std::wstring> const& Diagnostics() const noexcept;
 
@@ -87,6 +102,7 @@ namespace uve
 		std::filesystem::path m_path;
 		std::size_t m_packageInsertOffset{};
 		std::vector<ModelElement> m_elements;
+		std::vector<ModelImport> m_imports;
 		std::vector<ModelFlow> m_flows;
 		std::vector<std::wstring> m_diagnostics;
 	};
