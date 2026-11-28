@@ -1,5 +1,9 @@
 ﻿#include "SysMLModel.h"
+#include "ViewLayout.h"
+#include <winrt/base.h>
+#include <windows.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -48,6 +52,214 @@ namespace
 		Require(direction != input.properties.end() && direction->value == L"in", "Input parameter direction should be exposed.");
 		FindElement(model, uve::ModelElementKind::ActionParameter, L"result");
 		FindElement(model, uve::ModelElementKind::ActionUsage, L"step");
+	}
+
+	void ParserRecognizesNestedPackages()
+	{
+		uve::SysMLModel model;
+		Require(model.LoadText(L"package Outer { package Inner { part def Engine; } }"), "LoadText should accept nested packages.");
+		auto const& outer = FindElement(model, uve::ModelElementKind::Package, L"Outer");
+		auto const& inner = FindElement(model, uve::ModelElementKind::Package, L"Inner");
+		auto const& engine = FindElement(model, uve::ModelElementKind::PartDefinition, L"Engine");
+		Require(inner.parentId == outer.id, "Nested package should be owned by the outer package.");
+		Require(engine.parentId == inner.id, "Element should be owned by the innermost package.");
+		Require(inner.qualifiedName == L"Outer.Inner", "Nested package should have a qualified name.");
+		Require(engine.qualifiedName == L"Outer.Inner.Engine", "Nested element should have a qualified name.");
+	}
+
+	void PackageCreationAndRename()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { package Empty; package Other; }");
+		auto const emptyId = FindElement(model, uve::ModelElementKind::Package, L"Empty").id;
+		std::wstring error;
+		Require(model.AddPackage(emptyId, error), "A nested package can be added to a semicolon package.");
+		auto const& child = FindElement(model, uve::ModelElementKind::Package, L"Package_1");
+		Require(child.parentId == emptyId, "New package should belong to selected package.");
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		Require(!model.SetProperty(emptyId, L"name", L"Other", changes, error), "A package cannot be renamed to a sibling's name.");
+		Require(model.SetProperty(emptyId, L"name", L"Changed", changes, error), "Unreferenced package can be renamed.");
+		Require(FindElement(model, uve::ModelElementKind::Package, L"Package_1").qualifiedName == L"Root.Changed.Package_1", "Renaming a package updates descendant identity.");
+		Require(changes.size() == 2, "Rename should remap package and descendant IDs.");
+		Require(!model.AddPackage(L"missing", error), "Unknown parent must be rejected.");
+	}
+
+	void ImportsResolveVisibleMembersInOpenFile()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Library { part def Public; private abstract part def Hidden; package Nested; } "
+			L"package Client { private import Library::*; public import Library::Public; private import Library::Hidden; private import External::*; }");
+		auto const& imports = model.Imports();
+		Require(imports.size() == 4, "All direct imports should be represented.");
+		Require(imports[0].resolved && imports[0].wildcard && imports[0].resolvedIds.size() == 2, "Wildcard should resolve public members and exclude private members.");
+		Require(imports[1].resolved && imports[1].resolvedIds.size() == 1 && imports[1].visibility == L"public", "Visible member import should resolve.");
+		Require(!imports[2].resolved && !imports[2].diagnostic.empty(), "Private member should not resolve outside its owner.");
+		Require(!imports[3].resolved && !imports[3].diagnostic.empty(), "External target should remain unresolved.");
+	}
+
+	void ImportsRespectPackageVisibilityAndNearestScope()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Outer { private package Secret { part def Item; } package Client { private import Secret::Item; } } "
+			L"package Other { private import Outer::Secret::Item; }");
+		auto const& imports = model.Imports();
+		Require(imports.size() == 2, "Both imports should be parsed.");
+		Require(imports[0].resolved && imports[0].resolvedIds.size() == 1, "Import should find the nearest enclosing namespace.");
+		Require(!imports[1].resolved && !imports[1].diagnostic.empty(), "A private package should prevent outside access to its members.");
+	}
+
+	void UnsupportedImportsAndReferencedPackageRenameAreSafe()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Library { package Nested; } package Client { private import Library::*::**; private import Library::Nested; }");
+		Require(model.Imports().size() == 2 && !model.Imports()[0].resolved && !model.Imports()[0].diagnostic.empty(), "Unsupported recursive import should not be reported as resolved.");
+		Require(model.Imports()[0].declaration == L"private import Library::*::**", "Unsupported import should retain its original declaration.");
+		auto const id = FindElement(model, uve::ModelElementKind::Package, L"Library").id;
+		auto const before = model.Source();
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		std::wstring error;
+		Require(!model.SetProperty(id, L"name", L"Renamed", changes, error), "Renaming a referenced package must not break imports.");
+		Require(model.Source() == before && !error.empty(), "Rejected rename must leave the source unchanged.");
+	}
+
+	void CreateViewpointsAndRoundTripViews()
+	{
+		uve::SysMLModel model;
+		model.NewModel();
+		std::wstring error;
+		std::wstring viewId;
+		for (auto const& rule : uve::BuiltinViewpoints())
+		{
+			Require(model.AddView(rule.kind, viewId, error), "Each built-in viewpoint must create a view.");
+			Require(!viewId.empty() && model.Views().back().id == viewId, "Created view ID should identify the new view.");
+		}
+		Require(model.Views().size() == 4, "Four independent view usages should exist.");
+		Require(model.Source().find(L"viewpoint def PartRelationshipsViewpoint;") != std::wstring::npos, "Built-in viewpoint definitions should be persisted in source.");
+		auto const packagePos = model.Source().find(L"package UveViewpoints");
+		Require(packagePos != std::wstring::npos && model.Source().find(L"package UveViewpoints", packagePos + 1) == std::wstring::npos, "Definitions should be inserted only once.");
+		uve::SysMLModel reopened;
+		reopened.LoadText(model.Source());
+		Require(reopened.Views().size() == 4, "Views and their viewpoint types should survive reparse.");
+		for (std::size_t i = 0; i < model.Views().size(); ++i)
+			Require(reopened.Views()[i].id == model.Views()[i].id && reopened.Views()[i].viewpoint == model.Views()[i].viewpoint, "View identity and viewpoint should round-trip.");
+	}
+
+	void ViewUsageCanPrecedeBuiltinLibrary()
+	{
+		uve::SysMLModel model;
+		model.NewModel();
+		std::wstring viewId, error;
+		Require(model.AddView(uve::ViewpointKind::StaticStructure, viewId, error), "A view should be created before reordering.");
+		auto source = model.Source();
+		auto const usageStart = source.find(L"    view View_1");
+		Require(usageStart != std::wstring::npos, "Created view declaration should be present.");
+		auto const usageEnd = source.find(L'\n', usageStart) + 1;
+		Require(usageEnd > usageStart, "Created view declaration should end with a newline.");
+		auto const usage = source.substr(usageStart, usageEnd - usageStart);
+		source.erase(usageStart, usageEnd - usageStart);
+		auto const libraryStart = source.find(L"    package UveViewpoints");
+		Require(libraryStart != std::wstring::npos, "Built-in viewpoint package should be present.");
+		source.insert(libraryStart, usage);
+
+		uve::SysMLModel reopened;
+		reopened.LoadText(source);
+		Require(reopened.Views().size() == 1 && reopened.Views().front().id == viewId,
+			"A view usage preceding the built-in package should still be recognized after reopening.");
+	}
+
+	void ViewRulesSeparateStructureAndBehaviour()
+	{
+		auto const& structural = uve::RulesFor(uve::ViewpointKind::StaticStructure);
+		auto const& activity = uve::RulesFor(uve::ViewpointKind::ActivityRelationships);
+		auto const& behaviour = uve::RulesFor(uve::ViewpointKind::Behaviour);
+		Require(uve::IncludesElement(structural, uve::ModelElementKind::PartUsage) && !uve::IncludesElement(structural, uve::ModelElementKind::ActionUsage), "Structure includes parts, not actions.");
+		Require(structural.allowPart && !structural.allowActionFlow && !structural.includeFlows, "Structure exposes only supported structural tools.");
+		Require(uve::IncludesElement(activity, uve::ModelElementKind::ActionUsage) && !uve::IncludesElement(activity, uve::ModelElementKind::PartUsage), "Activity relationships include actions, not parts.");
+		Require(activity.allowActionFlow && activity.includeFlows && !activity.allowPart, "Activity exposes supported flow tools.");
+		Require(uve::IncludesElement(behaviour, uve::ModelElementKind::ActionParameter) && behaviour.allowActionParameter, "Behaviour includes parameters and their tool.");
+	}
+
+	void ViewCreationRejectsConflictingLibrary()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { package UveViewpoints; }");
+		auto const before = model.Source();
+		std::wstring id, error;
+		Require(!model.AddView(uve::ViewpointKind::Behaviour, id, error) && !error.empty(), "A conflicting library must be reported.");
+		Require(model.Source() == before, "A rejected creation must not modify source.");
+	}
+
+	void ViewRenameAndBuiltinProtection()
+	{
+		uve::SysMLModel model;
+		model.NewModel();
+		std::wstring id, error;
+		Require(model.AddView(uve::ViewpointKind::Behaviour, id, error), "View creation should succeed.");
+		auto const libraryId = FindElement(model, uve::ModelElementKind::Package, L"UveViewpoints").id;
+		Require(!model.AddPackage(libraryId, error), "The generated library must not be modified by the package tool.");
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		Require(model.SetProperty(id, L"name", L"BehaviourView", changes, error), "A view should be renameable.");
+		Require(changes.size() == 1 && changes[0].first == id && model.Views().front().id == changes[0].second, "View rename should remap its ID.");
+		Require(model.Views().front().name == L"BehaviourView", "The renamed view should remain linked to its viewpoint.");
+	}
+
+	void UnresolvedRelationshipsProduceDiagnostics()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { action def A { action start; first start then missing; flow f from start to unknown; } }");
+		Require(model.Flows().empty(), "Unresolved endpoints should not produce invented edges.");
+		Require(std::count_if(model.Diagnostics().begin(), model.Diagnostics().end(), [](std::wstring const& diagnostic)
+			{ return diagnostic.find(L"Unresolved relationship:") == 0; }) == 2, "Unresolved successions and flows should be reported.");
+	}
+
+	void ViewLayoutMigrationAndIsolation()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveViewTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		{ std::ofstream file(sidecar); file << R"({"version":1,"elements":[{"id":"part:A","x":11,"y":22}]})"; }
+		uve::ViewLayout layout;
+		std::wstring error;
+		Require(layout.Load(modelPath, error), "Version 1 layout should load.");
+		Require(layout.Position(L"part:A", 0).x == 11, "Version 1 positions belong to the unfiltered view.");
+		layout.SetActiveView(L"view:One");
+		layout.SetPosition(L"part:A", { 100, 200 });
+		layout.SetActiveView(L"view:Two");
+		layout.SetPosition(L"part:A", { 300, 400 });
+		Require(layout.Save(modelPath, error), "Migrated layout should save.");
+		uve::ViewLayout reloaded;
+		Require(reloaded.Load(modelPath, error), "Version 2 layout should reload.");
+		Require(reloaded.ActiveView() == L"view:Two" && reloaded.Position(L"part:A", 0).x == 300, "Active view and its position should persist.");
+		reloaded.SetActiveView(L"view:One");
+		Require(reloaded.Position(L"part:A", 0).x == 100, "Each view should retain independent positions.");
+		reloaded.RemapElementIds({ { L"part:A", L"part:B" }, { L"view:One", L"view:Renamed" } });
+		Require(reloaded.ActiveView() == L"view:Renamed" && reloaded.Position(L"part:B", 0).x == 100, "Rename should preserve view and element layout.");
+		reloaded.SetActiveView(L"");
+		Require(reloaded.Position(L"part:B", 0).x == 11, "Rename should preserve migrated unfiltered layout.");
+		uve::ViewLayout collision;
+		collision.SetPosition(L"part:A", { 1, 0 });
+		collision.SetPosition(L"part:B", { 2, 0 });
+		collision.SetActiveView(L"view:Old");
+		collision.SetPosition(L"part:A", { 3, 0 });
+		collision.SetPosition(L"part:B", { 4, 0 });
+		collision.SetActiveView(L"view:New");
+		collision.SetPosition(L"part:A", { 5, 0 });
+		collision.SetActiveView(L"view:Old");
+		collision.RemapElementIds({ { L"part:A", L"part:B" }, { L"view:Old", L"view:New" } });
+		Require(collision.ActiveView() == L"view:New" && collision.Position(L"part:B", 0).x == 3 &&
+			collision.Position(L"part:A", 0).x == 4, "Renames should preserve both active and colliding element positions.");
+		collision.SetActiveView(L"view:Old");
+		Require(collision.Position(L"part:B", 0).x == 5, "A colliding view layout should not be discarded.");
+		collision.SetActiveView(L"");
+		Require(collision.Position(L"part:B", 0).x == 1 && collision.Position(L"part:A", 0).x == 2,
+			"Element collisions should preserve positions in every view.");
+		{ std::ofstream file(sidecar, std::ios::trunc); file << R"({"version":999,"elements":[]})"; }
+		Require(!reloaded.Load(modelPath, error), "Unknown layout versions should be rejected.");
+		Require(!reloaded.Save(modelPath, error), "Unknown layout versions must not be overwritten.");
+		{ std::ifstream file(sidecar); std::string contents((std::istreambuf_iterator<char>(file)), {}); Require(contents.find("999") != std::string::npos, "Rejected layout must remain unchanged."); }
+		std::filesystem::remove(sidecar);
+		std::filesystem::remove(dir);
 	}
 
 	void ParserReportsUnbalancedBraces()
@@ -156,9 +368,22 @@ namespace
 
 int main()
 {
+	winrt::init_apartment();
 	std::vector<Test> const tests{
 		{ "NewModelHasRootPackage", NewModelHasRootPackage },
 		{ "ParserRecognizesPartsActionsAndOwnedParameters", ParserRecognizesPartsActionsAndOwnedParameters },
+		{ "ParserRecognizesNestedPackages", ParserRecognizesNestedPackages },
+		{ "PackageCreationAndRename", PackageCreationAndRename },
+		{ "ImportsResolveVisibleMembersInOpenFile", ImportsResolveVisibleMembersInOpenFile },
+		{ "ImportsRespectPackageVisibilityAndNearestScope", ImportsRespectPackageVisibilityAndNearestScope },
+		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
+		{ "CreateViewpointsAndRoundTripViews", CreateViewpointsAndRoundTripViews },
+		{ "ViewUsageCanPrecedeBuiltinLibrary", ViewUsageCanPrecedeBuiltinLibrary },
+		{ "ViewRulesSeparateStructureAndBehaviour", ViewRulesSeparateStructureAndBehaviour },
+		{ "ViewCreationRejectsConflictingLibrary", ViewCreationRejectsConflictingLibrary },
+		{ "ViewRenameAndBuiltinProtection", ViewRenameAndBuiltinProtection },
+		{ "UnresolvedRelationshipsProduceDiagnostics", UnresolvedRelationshipsProduceDiagnostics },
+		{ "ViewLayoutMigrationAndIsolation", ViewLayoutMigrationAndIsolation },
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
 		{ "AddActionFlowCreatesOrderedSteps", AddActionFlowCreatesOrderedSteps },

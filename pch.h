@@ -8,6 +8,9 @@
 // conflict with Storyboard::GetCurrentTime
 #undef GetCurrentTime
 
+#ifdef UVESYSML2_MODEL_TESTS
+#include <winrt/base.h>
+#else
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.ApplicationModel.Activation.h>
@@ -23,3 +26,4 @@
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <wil/cppwinrt_helpers.h>
+#endif
