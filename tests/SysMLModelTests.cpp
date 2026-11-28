@@ -144,24 +144,27 @@ namespace
 			Require(reopened.Views()[i].id == model.Views()[i].id && reopened.Views()[i].viewpoint == model.Views()[i].viewpoint, "View identity and viewpoint should round-trip.");
 	}
 
-	void ViewUsagesResolveAfterTheirViewpointPackage()
+	void ViewUsageCanPrecedeBuiltinLibrary()
 	{
 		uve::SysMLModel model;
-		model.LoadText(L"package Root {\n"
-			L"    view Early : UveViewpoints::PartRelationshipsView;\n"
-			L"    package UveViewpoints {\n"
-			L"        viewpoint def PartRelationshipsViewpoint;\n"
-			L"        view def PartRelationshipsView { viewpoint vp : PartRelationshipsViewpoint; }\n"
-			L"        viewpoint def ActivityRelationshipsViewpoint;\n"
-			L"        view def ActivityRelationshipsView { viewpoint vp : ActivityRelationshipsViewpoint; }\n"
-			L"        viewpoint def StaticStructureViewpoint;\n"
-			L"        view def StaticStructureView { viewpoint vp : StaticStructureViewpoint; }\n"
-			L"        viewpoint def BehaviourViewpoint;\n"
-			L"        view def BehaviourView { viewpoint vp : BehaviourViewpoint; }\n"
-			L"    }\n"
-			L"}\n");
-		Require(model.Views().size() == 1 && model.Views().front().name == L"Early",
-			"View usage recognition should not depend on the built-in package declaration order.");
+		model.NewModel();
+		std::wstring viewId, error;
+		Require(model.AddView(uve::ViewpointKind::StaticStructure, viewId, error), "A view should be created before reordering.");
+		auto source = model.Source();
+		auto const usageStart = source.find(L"    view View_1");
+		Require(usageStart != std::wstring::npos, "Created view declaration should be present.");
+		auto const usageEnd = source.find(L'\n', usageStart) + 1;
+		Require(usageEnd > usageStart, "Created view declaration should end with a newline.");
+		auto const usage = source.substr(usageStart, usageEnd - usageStart);
+		source.erase(usageStart, usageEnd - usageStart);
+		auto const libraryStart = source.find(L"    package UveViewpoints");
+		Require(libraryStart != std::wstring::npos, "Built-in viewpoint package should be present.");
+		source.insert(libraryStart, usage);
+
+		uve::SysMLModel reopened;
+		reopened.LoadText(source);
+		Require(reopened.Views().size() == 1 && reopened.Views().front().id == viewId,
+			"A view usage preceding the built-in package should still be recognized after reopening.");
 	}
 
 	void ViewDeclarationsRespectVisibility()
@@ -443,7 +446,7 @@ int main()
 		{ "ImportsRespectPackageVisibilityAndNearestScope", ImportsRespectPackageVisibilityAndNearestScope },
 		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
 		{ "CreateViewpointsAndRoundTripViews", CreateViewpointsAndRoundTripViews },
-		{ "ViewUsagesResolveAfterTheirViewpointPackage", ViewUsagesResolveAfterTheirViewpointPackage },
+		{ "ViewUsageCanPrecedeBuiltinLibrary", ViewUsageCanPrecedeBuiltinLibrary },
 		{ "ViewDeclarationsRespectVisibility", ViewDeclarationsRespectVisibility },
 		{ "ViewRulesSeparateStructureAndBehaviour", ViewRulesSeparateStructureAndBehaviour },
 		{ "ViewCreationRejectsConflictingLibrary", ViewCreationRejectsConflictingLibrary },
