@@ -274,13 +274,13 @@ namespace
 		collision.SetPosition(L"part:A", { 5, 0 });
 		collision.SetActiveView(L"view:Old");
 		collision.RemapElementIds({ { L"part:A", L"part:B" }, { L"view:Old", L"view:New" } });
-		Require(collision.ActiveView() == L"view:New" && collision.Position(L"part:B", 0).x == 3 &&
-			collision.Position(L"part:A", 0).x == 4, "Renames should preserve both active and colliding element positions.");
+		Require(collision.ActiveView() == L"view:New" && collision.Position(L"part:B", 0).x == 4,
+			"An existing destination position should be preserved during a rename.");
 		collision.SetActiveView(L"view:Old");
 		Require(collision.Position(L"part:B", 0).x == 5, "A colliding view layout should not be discarded.");
 		collision.SetActiveView(L"");
-		Require(collision.Position(L"part:B", 0).x == 1 && collision.Position(L"part:A", 0).x == 2,
-			"Element collisions should preserve positions in every view.");
+		Require(collision.Position(L"part:B", 0).x == 2 && collision.Position(L"part:A", 0).x == 48,
+			"Element collisions should preserve the existing destination in every view.");
 		{ std::ofstream file(sidecar, std::ios::trunc); file << R"({"version":999,"elements":[]})"; }
 		Require(!reloaded.Load(modelPath, error), "Unknown layout versions should be rejected.");
 		Require(!reloaded.Save(modelPath, error), "Unknown layout versions must not be overwritten.");
@@ -302,6 +302,45 @@ namespace
 			"Version 1 parameter layout should load.");
 		Require(layout.Position(L"action-parameter:Demo.Run.input_1", 0).x == 17,
 			"Legacy parameter positions should migrate to qualified model IDs.");
+		std::filesystem::remove_all(dir);
+	}
+
+	void ViewLayoutMigratesNestedLegacyIdsInBothVersions()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveNestedViewMigrationTests-" + std::to_wstring(GetCurrentProcessId()));
+		Require(std::filesystem::create_directory(dir), "Test directory should be new.");
+		auto const modelPath = dir / L"model.sysml";
+		auto const sidecar = dir / L"model.uveviews.json";
+		std::vector<std::pair<std::wstring, std::wstring>> const mappings{
+			{ L"action:Run.source", L"action:Run.nested.source" },
+			{ L"part:Run.component", L"part:Run.nested.component" },
+			{ L"part-definition:Run.Engine", L"part-definition:Run.nested.Engine" },
+			{ L"action-parameter:Run.input", L"action-parameter:Run.nested.input" },
+			{ L"part:Run.nested.stable", L"part:Run.nested.stable" }
+		};
+		auto verifyMigration = [&](std::string const& contents, bool version2)
+		{
+			{ std::ofstream file(sidecar, std::ios::trunc); file << contents; }
+			uve::ViewLayout layout;
+			std::wstring error;
+			Require(layout.Load(modelPath, error, mappings), "Legacy nested-element IDs should migrate.");
+			if (version2) Require(layout.ActiveView() == L"view:Main", "Version 2 active view should be preserved.");
+			Require(layout.Position(L"action:Run.nested.source", 0).x == 110,
+				"A saved destination position should not be replaced by its legacy position.");
+			Require(layout.Position(L"part:Run.nested.component", 0).x == 20,
+				"Legacy part-usage positions should migrate.");
+			Require(layout.Position(L"part-definition:Run.nested.Engine", 0).x == 30,
+				"Legacy part-definition positions should migrate.");
+			Require(layout.Position(L"action-parameter:Run.nested.input", 0).x == 50,
+				"Legacy action-parameter positions should migrate.");
+			Require(layout.Position(L"part:Run.nested.stable", 0).x == 40,
+				"Identity mappings should preserve their positions.");
+			Require(layout.Position(L"action:Run.source", 0).x == 48,
+				"Legacy IDs should no longer remain after migration.");
+		};
+
+		verifyMigration(R"({"version":1,"elements":[{"id":"action:Run.source","x":10,"y":1},{"id":"action:Run.nested.source","x":110,"y":2},{"id":"part:Run.component","x":20,"y":3},{"id":"part-definition:Run.Engine","x":30,"y":4},{"id":"action-parameter:Run.input","x":50,"y":6},{"id":"part:Run.nested.stable","x":40,"y":5}]})", false);
+		verifyMigration(R"({"version":2,"activeView":"view:Main","views":[{"id":"view:Main","elements":[{"id":"action:Run.source","x":10,"y":1},{"id":"action:Run.nested.source","x":110,"y":2},{"id":"part:Run.component","x":20,"y":3},{"id":"part-definition:Run.Engine","x":30,"y":4},{"id":"action-parameter:Run.input","x":50,"y":6},{"id":"part:Run.nested.stable","x":40,"y":5}]}]})", true);
 		std::filesystem::remove_all(dir);
 	}
 
@@ -658,6 +697,7 @@ int main()
 		{ "NestedActionRelationshipsUseInnermostScope", NestedActionRelationshipsUseInnermostScope },
 		{ "ViewLayoutMigrationAndIsolation", ViewLayoutMigrationAndIsolation },
 		{ "ViewLayoutMigratesLegacyParameterIds", ViewLayoutMigratesLegacyParameterIds },
+		{ "ViewLayoutMigratesNestedLegacyIdsInBothVersions", ViewLayoutMigratesNestedLegacyIdsInBothVersions },
 		{ "ViewLayoutProtectsOnlyRejectedSidecars", ViewLayoutProtectsOnlyRejectedSidecars },
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
