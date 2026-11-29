@@ -1,5 +1,7 @@
 ﻿#include "SysMLModel.h"
 #include "ViewLayout.h"
+#include "ViewpointRules.h"
+#include "ModelEditCommands.h"
 #include <winrt/base.h>
 #include <windows.h>
 
@@ -584,6 +586,36 @@ namespace
 		Require(model.Source().find(L"port Socket_1 : Socket") != std::wstring::npos, "Port usage should refer to its definition.");
 	}
 
+	void DropCommandsKeepUiIndependent()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { package One { part def Engine; } package Two; }");
+		auto const engine = FindElement(model, uve::ModelElementKind::PartDefinition, L"Engine").id;
+		auto const two = FindElement(model, uve::ModelElementKind::Package, L"Two").id;
+		auto const original = model.Source();
+		auto rejected = uve::ApplyDrop(model, { uve::DropKind::Tree, engine, L"", true, std::nullopt });
+		Require(!rejected.success && !rejected.error.empty() && model.Source() == original, "A diagram drop without a view must not edit the model.");
+		rejected = uve::ApplyDrop(model, { uve::DropKind::Tree, engine, L"", true, uve::ViewpointKind::Behaviour });
+		Require(!rejected.success && model.Source() == original, "A view must reject definitions outside its rules.");
+		auto moved = uve::ApplyDrop(model, { uve::DropKind::Tree, engine, two, false, std::nullopt });
+		Require(moved.success && moved.idChanges.size() == 1 && moved.idChanges[0].first == engine, "Tree moves must return ID remappings.");
+		auto created = uve::ApplyDrop(model, { uve::DropKind::Tree, moved.idChanges[0].second, L"", true, uve::ViewpointKind::StaticStructure });
+		Require(created.success && !created.createdId.empty() && FindElement(model, uve::ModelElementKind::PartUsage, L"Engine_1").id == created.createdId, "A view drop must return the instantiated element ID.");
+	}
+
+	void DropCommandsApplyPortViewPolicy()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { part def Device { port left; port right; } }");
+		auto const left = FindElement(model, uve::ModelElementKind::PortUsage, L"left").id;
+		auto const right = FindElement(model, uve::ModelElementKind::PortUsage, L"right").id;
+		auto const before = model.Source();
+		auto rejected = uve::ApplyDrop(model, { uve::DropKind::PortLink, left, right, true, uve::ViewpointKind::PartRelationships });
+		Require(!rejected.success && !rejected.error.empty() && model.Source() == before, "A relationship view must reject port connections.");
+		auto connected = uve::ApplyDrop(model, { uve::DropKind::PortLink, left, right, true, uve::ViewpointKind::StaticStructure });
+		Require(connected.success && model.Interfaces().size() == 1, "A structure view must create the requested connection.");
+	}
+
 	void AddActionParameterRequiresAndUsesSelectedAction()
 	{
 		uve::SysMLModel model;
@@ -655,13 +687,33 @@ namespace
 	{
 		auto const path = std::filesystem::temp_directory_path() / L"UveSysML2ModelTests.sysml";
 		uve::SysMLModel source;
-		source.LoadText(L"package Demo { part def Café; }");
+		source.LoadText(L"package Demo { part def Cafe; /* Caf\u00e9 */ }");
 		std::wstring error;
 		Require(source.Save(path, error), "Saving valid UTF-8 SysML source should succeed.");
+		std::ifstream saved(path, std::ios::binary);
+		std::string const bytes((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+		Require(bytes.find("Caf\xc3\xa9") != std::string::npos, "The file should encode non-ASCII text as UTF-8.");
+		saved.close();
 		uve::SysMLModel loaded;
 		Require(loaded.Open(path, error), "Opening saved SysML source should succeed.");
 		Require(loaded.Source() == source.Source(), "Saved and reopened source should match.");
-		FindElement(loaded, uve::ModelElementKind::PartDefinition, L"Caf");
+		FindElement(loaded, uve::ModelElementKind::PartDefinition, L"Cafe");
+		std::filesystem::remove(path);
+	}
+
+	void OpenRejectsInvalidUtf8WithoutChangingModel()
+	{
+		auto const path = std::filesystem::temp_directory_path() / L"UveSysML2-invalid-utf8.sysml";
+		{
+			std::ofstream output(path, std::ios::binary);
+			output.write("\xc3\x28", 2);
+		}
+		uve::SysMLModel model;
+		model.NewModel();
+		auto const before = model.Source();
+		std::wstring error;
+		Require(!model.Open(path, error) && !error.empty(), "Invalid UTF-8 must report an error.");
+		Require(model.Source() == before && model.Path().empty(), "Failed decoding must leave the open model unchanged.");
 		std::filesystem::remove(path);
 	}
 
@@ -711,12 +763,15 @@ int main()
 		{ "ConnectInheritedPorts", ConnectInheritedPorts },
 		{ "MoveAndInstantiateDefinitions", MoveAndInstantiateDefinitions },
 		{ "CreateToolsInSelectedPackageAndInstantiatePort", CreateToolsInSelectedPackageAndInstantiatePort },
+		{ "DropCommandsKeepUiIndependent", DropCommandsKeepUiIndependent },
+		{ "DropCommandsApplyPortViewPolicy", DropCommandsApplyPortViewPolicy },
 		{ "AddActionParameterRequiresAndUsesSelectedAction", AddActionParameterRequiresAndUsesSelectedAction },
 		{ "AddParameterKeepsActionSyntaxAndIdentity", AddParameterKeepsActionSyntaxAndIdentity },
 		{ "ParserRecognizesFlowMessageAndSuccession", ParserRecognizesFlowMessageAndSuccession },
 		{ "SetPropertyEditsNameAndReportsIdChange", SetPropertyEditsNameAndReportsIdChange },
 		{ "SetPropertyRejectsInvalidNameAndType", SetPropertyRejectsInvalidNameAndType },
 		{ "SaveAndOpenRoundTripUtf8", SaveAndOpenRoundTripUtf8 },
+		{ "OpenRejectsInvalidUtf8WithoutChangingModel", OpenRejectsInvalidUtf8WithoutChangingModel },
 		{ "SaveRejectsUnwritablePath", SaveRejectsUnwritablePath }
 	};
 

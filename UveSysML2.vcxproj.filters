@@ -11,13 +11,17 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="pch.cpp" />
-    <ClCompile Include="SysMLModel.cpp" />
+    <ClCompile Include="SysMLWindowsServices.cpp" />
+    <ClCompile Include="ModelEditCommands.cpp" />
     <ClCompile Include="ViewLayout.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
     <ClInclude Include="SysMLModel.h" />
+    <ClInclude Include="SysMLPlatform.h" />
+    <ClInclude Include="ViewpointRules.h" />
+    <ClInclude Include="ModelEditCommands.h" />
     <ClInclude Include="ViewLayout.h" />
   </ItemGroup>
   <ItemGroup>

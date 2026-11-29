@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "ModelKinds.h"
+
 #include <cstddef>
 #include <filesystem>
 #include <string>
@@ -8,41 +10,6 @@
 
 namespace uve
 {
-	enum class ModelElementKind
-	{
-		Package,
-		PartDefinition,
-		PartUsage,
-		ActionDefinition,
-		ActionUsage,
-		ActionParameter,
-		PortDefinition,
-		PortUsage,
-		InterfaceDefinition,
-		InterfaceUsage,
-		ViewpointDefinition,
-		ViewDefinition,
-		ViewUsage
-	};
-
-	enum class ViewpointKind { PartRelationships, ActivityRelationships, StaticStructure, Behaviour };
-
-	struct ViewpointRules
-	{
-		ViewpointKind kind;
-		std::wstring name;
-		std::wstring viewDefinition;
-		std::vector<ModelElementKind> includedKinds;
-		bool includeFlows;
-		bool allowPart;
-		bool allowActionFlow;
-		bool allowActionParameter;
-	};
-
-	std::vector<ViewpointRules> const& BuiltinViewpoints();
-	ViewpointRules const& RulesFor(ViewpointKind kind);
-	bool IncludesElement(ViewpointRules const& rules, ModelElementKind kind);
-
 	struct ModelView
 	{
 		std::wstring id;

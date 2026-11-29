@@ -1,15 +1,13 @@
-﻿#include "pch.h"
-#include "SysMLModel.h"
+﻿#include "SysMLModel.h"
+#include "SysMLPlatform.h"
+#include "ViewpointRules.h"
 
 #include <algorithm>
 #include <cwctype>
-#include <fstream>
 #include <iterator>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
-
-#pragma comment(lib, "Ole32.lib")
 
 namespace
 {
@@ -116,18 +114,6 @@ namespace
 		return KindName(kind) + L":" + qualifiedName;
 	}
 
-	std::wstring NewGuid()
-	{
-		GUID guid{};
-		if (FAILED(CoCreateGuid(&guid))) throw std::runtime_error("Could not create a unique ID.");
-		wchar_t text[39]{};
-		if (StringFromGUID2(guid, text, static_cast<int>(std::size(text))) != 39)
-			throw std::runtime_error("Could not format a unique ID.");
-		std::wstring result(text + 1, 36);
-		std::transform(result.begin(), result.end(), result.begin(), towlower);
-		return result;
-	}
-
 	std::wstring const& IdentityDefinition()
 	{
 		static std::wstring const definition = L"metadata def UveElementIdentity { attribute uniqueID : String; }\n";
@@ -155,7 +141,7 @@ namespace
 		std::wstring id;
 		do
 		{
-			id = NewGuid();
+			id = uve::platform::NewGuid();
 		} while (std::find(allocated.begin(), allocated.end(), id) != allocated.end() ||
 			std::search(source.begin(), source.end(), id.begin(), id.end(),
 				[](wchar_t a, wchar_t b) { return towlower(a) == towlower(b); }) != source.end());
@@ -194,27 +180,12 @@ namespace
 		}
 	}
 
-	std::wstring const& ViewpointLibrary()
-	{
-		static std::wstring const source =
-			L"package UveViewpoints {\n"
-			L"        viewpoint def PartRelationshipsViewpoint;\n"
-			L"        view def PartRelationshipsView { viewpoint vp : PartRelationshipsViewpoint; }\n"
-			L"        viewpoint def ActivityRelationshipsViewpoint;\n"
-			L"        view def ActivityRelationshipsView { viewpoint vp : ActivityRelationshipsViewpoint; }\n"
-			L"        viewpoint def StaticStructureViewpoint;\n"
-			L"        view def StaticStructureView { viewpoint vp : StaticStructureViewpoint; }\n"
-			L"        viewpoint def BehaviourViewpoint;\n"
-			L"        view def BehaviourView { viewpoint vp : BehaviourViewpoint; }\n"
-			L"    }\n";
-		return source;
-	}
-
 	bool IsBuiltinLibrary(std::wstring const& source, uve::ModelElement const& element)
 	{
+		auto const& library = uve::ViewpointLibrary();
 		if (element.kind != uve::ModelElementKind::Package || element.name != L"UveViewpoints" || element.sourceNameStart < 8) return false;
 		auto const start = element.sourceNameStart - 8;
-		if (source.compare(start, ViewpointLibrary().size(), ViewpointLibrary()) == 0) return true;
+		if (source.compare(start, library.size(), library) == 0) return true;
 		auto const prefix = std::wstring(L"package UveViewpoints {\n        @UveElementIdentity { uniqueID = \"");
 		if (source.compare(start, prefix.size(), prefix) != 0) return false;
 		auto const idStart = start + prefix.size();
@@ -222,9 +193,9 @@ namespace
 		auto const suffixStart = idStart + 36;
 		auto const attributeEnd = std::wstring(L"\"; }\n");
 		if (source.compare(suffixStart, attributeEnd.size(), attributeEnd) != 0) return false;
-		auto const libraryBody = ViewpointLibrary().find(L'\n') + 1;
-		return source.compare(suffixStart + attributeEnd.size(), ViewpointLibrary().size() - libraryBody,
-			ViewpointLibrary(), libraryBody, std::wstring::npos) == 0;
+		auto const libraryBody = library.find(L'\n') + 1;
+		return source.compare(suffixStart + attributeEnd.size(), library.size() - libraryBody,
+			library, libraryBody, std::wstring::npos) == 0;
 	}
 
 	bool IsSimpleName(std::wstring const& value)
@@ -287,58 +258,10 @@ namespace
 		}
 	}
 
-	std::wstring DecodeUtf8(std::string const& text)
-	{
-		if (text.empty()) return {};
-		auto const required = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
-		if (!required) throw std::runtime_error("The SysML file is not valid UTF-8.");
-		std::wstring result(static_cast<std::size_t>(required), L'\0');
-		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), required);
-		if (result.size() >= 1 && result.front() == 0xFEFF) result.erase(result.begin());
-		return result;
-	}
-
-	std::string EncodeUtf8(std::wstring const& text)
-	{
-		if (text.empty()) return {};
-		auto const required = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
-		if (!required) throw std::runtime_error("The model contains text that cannot be encoded as UTF-8.");
-		std::string result(static_cast<std::size_t>(required), '\0');
-		WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), required, nullptr, nullptr);
-		return result;
-	}
 }
 
 namespace uve
 {
-	std::vector<ViewpointRules> const& BuiltinViewpoints()
-	{
-		static std::vector<ViewpointRules> const rules{
-			{ ViewpointKind::PartRelationships, L"Part relationships", L"PartRelationshipsView",
-				{ ModelElementKind::PartDefinition, ModelElementKind::PartUsage }, false, true, false, false },
-			{ ViewpointKind::ActivityRelationships, L"Activity relationships", L"ActivityRelationshipsView",
-				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage }, true, false, true, false },
-			{ ViewpointKind::StaticStructure, L"Static structure", L"StaticStructureView",
-				{ ModelElementKind::PartDefinition, ModelElementKind::PartUsage, ModelElementKind::PortDefinition, ModelElementKind::PortUsage, ModelElementKind::InterfaceDefinition, ModelElementKind::InterfaceUsage }, false, true, false, false },
-			{ ViewpointKind::Behaviour, L"Behaviour", L"BehaviourView",
-				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage, ModelElementKind::ActionParameter, ModelElementKind::PortDefinition, ModelElementKind::PortUsage, ModelElementKind::InterfaceDefinition, ModelElementKind::InterfaceUsage }, true, false, true, true }
-		};
-		return rules;
-	}
-
-	ViewpointRules const& RulesFor(ViewpointKind kind)
-	{
-		auto const& rules = BuiltinViewpoints();
-		auto const found = std::find_if(rules.begin(), rules.end(), [kind](ViewpointRules const& rule) { return rule.kind == kind; });
-		if (found == rules.end()) throw std::invalid_argument("Unknown viewpoint.");
-		return *found;
-	}
-
-	bool IncludesElement(ViewpointRules const& rules, ModelElementKind kind)
-	{
-		return std::find(rules.includedKinds.begin(), rules.includedKinds.end(), kind) != rules.includedKinds.end();
-	}
-
 	void SysMLModel::NewModel()
 	{
 		m_path.clear();
@@ -357,7 +280,10 @@ namespace uve
 	bool SysMLModel::AddView(ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error)
 	{
 		viewId.clear();
-		auto const& rule = RulesFor(viewpoint);
+		auto const& definitions = ViewDefinitions();
+		auto const definition = std::find_if(definitions.begin(), definitions.end(), [viewpoint](ViewDefinition const& entry)
+			{ return entry.kind == viewpoint; });
+		if (definition == definitions.end()) throw std::invalid_argument("Unknown viewpoint.");
 		if (m_packageInsertOffset == std::wstring::npos)
 		{
 			error = L"A root package with a complete body is required to create a view.";
@@ -390,7 +316,7 @@ namespace uve
 			text += ViewpointLibrary();
 			text.insert(text.find(L'\n') + 1, L"        " + UniqueIdAttribute(m_source, allocated) + L"\n");
 		}
-		text += L"    view " + name + L" : UveViewpoints::" + rule.viewDefinition + L";\n";
+		text += L"    view " + name + L" : UveViewpoints::" + definition->name + L";\n";
 		InsertIntoPackage(text);
 		if (!hasLibrary && m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
 			m_source.insert(0, IdentityDefinition());
@@ -876,67 +802,6 @@ namespace uve
 		return true;
 	}
 
-	bool SysMLModel::Open(std::filesystem::path const& path, std::wstring& error)
-	{
-		try
-		{
-			std::ifstream input(path, std::ios::binary);
-			if (!input)
-			{
-				error = L"Could not open the selected file.";
-				return false;
-			}
-			std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-			auto source = DecodeUtf8(bytes);
-			m_source = std::move(source);
-			m_path = path;
-			Parse();
-			return true;
-		}
-		catch (std::exception const& exception)
-		{
-			error = winrt::to_hstring(exception.what()).c_str();
-			return false;
-		}
-	}
-
-	bool SysMLModel::Save(std::filesystem::path const& path, std::wstring& error)
-	{
-		try
-		{
-			auto bytes = EncodeUtf8(m_source);
-			std::ofstream output(path, std::ios::binary | std::ios::trunc);
-			if (!output)
-			{
-				error = L"Could not create the selected file.";
-				return false;
-			}
-			output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-			if (!output)
-			{
-				error = L"Writing the model file failed.";
-				return false;
-			}
-			m_path = path;
-			return true;
-		}
-		catch (std::exception const& exception)
-		{
-			error = winrt::to_hstring(exception.what()).c_str();
-			return false;
-		}
-	}
-
-	bool SysMLModel::Save(std::wstring& error)
-	{
-		if (m_path.empty())
-		{
-			error = L"Choose Save As to save this new model.";
-			return false;
-		}
-		return Save(m_path, error);
-	}
-
 	bool SysMLModel::AddPart()
 	{
 		auto identityCheck = m_source;
@@ -1322,17 +1187,17 @@ namespace uve
 				m_diagnostics.push_back(L"Duplicate view or viewpoint name: " + qualifiedName);
 				continue;
 			}
-			auto const& rules = BuiltinViewpoints();
-			auto const rule = std::find_if(rules.begin(), rules.end(), [&tokens, nameIndex](ViewpointRules const& candidate)
-				{ return candidate.viewDefinition == tokens[nameIndex + 5].text; });
+			auto const& definitions = ViewDefinitions();
+			auto const definition = std::find_if(definitions.begin(), definitions.end(), [&tokens, nameIndex](ViewDefinition const& candidate)
+				{ return candidate.name == tokens[nameIndex + 5].text; });
 			auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
 				{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
-			if (rule == rules.end() || library == m_elements.end())
+			if (definition == definitions.end() || library == m_elements.end())
 			{
 				m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
 				continue;
 			}
-			m_views.push_back({ id, tokens[nameIndex].text, rule->kind });
+			m_views.push_back({ id, tokens[nameIndex].text, definition->kind });
 			m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, ModelElementKind::ViewUsage, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 			m_elements.back().visibility = VisibilityBefore(tokens, i);
 		}
