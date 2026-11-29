@@ -94,12 +94,29 @@
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <WarningLevel>Level4</WarningLevel>
       <LanguageStandard Condition="'$(VisualStudioVersion)' &gt;= '18.0'">stdcpp20</LanguageStandard>
       <LanguageStandard Condition="'$(VisualStudioVersion)' &lt; '18.0'">stdcpp17</LanguageStandard>
       <AdditionalOptions>%(AdditionalOptions) /bigobj</AdditionalOptions>
     </ClCompile>
   </ItemDefinitionGroup>
+  <Target Name="GenerateUveVersionHeader" BeforeTargets="ClCompile">
+    <XmlPeek XmlInputPath="Package.appxmanifest" Query="/*[local-name()='Package']/*[local-name()='Identity']/@Version">
+      <Output TaskParameter="Result" PropertyName="UvePackageVersion" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="Package.appxmanifest" Query="/*[local-name()='Package']/comment()[contains(., 'UveBuildDate=')]">
+      <Output TaskParameter="Result" PropertyName="UveBuildDateComment" />
+    </XmlPeek>
+    <PropertyGroup>
+      <UveBuildDate>$([System.Text.RegularExpressions.Regex]::Match('$(UveBuildDateComment)', 'UveBuildDate=([0-9]{4}-[0-9]{2}-[0-9]{2})').Groups[1].Value)</UveBuildDate>
+    </PropertyGroup>
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(UvePackageVersion)', '^[0-9]+\.[0-9]+\.[0-9]+\.0$'))" Text="Package.appxmanifest version must be major.minor.build.0." />
+    <Error Condition="'$(UveBuildDate)' == ''" Text="Package.appxmanifest must contain a UveBuildDate=YYYY-MM-DD comment." />
+    <WriteLinesToFile File="$(IntDir)UveVersion.h"
+                      Lines="#define UVE_PACKAGE_VERSION L&quot;$(UvePackageVersion)&quot;%0A#define UVE_BUILD_DATE L&quot;$(UveBuildDate)&quot;"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
     <ClCompile>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>

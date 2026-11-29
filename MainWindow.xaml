@@ -22,6 +22,7 @@
             <AppBarButton x:Name="SaveButton" Label="Save" Click="OnSaveClicked" />
             <AppBarButton x:Name="SaveAsButton" Label="Save As" Click="OnSaveAsClicked" />
             <AppBarButton x:Name="SaveViewButton" Label="Save View" Click="OnSaveViewClicked" />
+            <AppBarButton x:Name="AboutButton" Label="About" Click="OnAboutClicked" />
         </CommandBar>
 
         <Grid Grid.Row="1">
@@ -34,7 +35,13 @@
             <Border Grid.Column="0" Padding="12" BorderBrush="#FFD6D6D6" BorderThickness="0,0,1,0">
                 <StackPanel Spacing="8">
                     <TextBlock Text="Model Explorer" FontSize="18" FontWeight="SemiBold" />
-                    <TreeView x:Name="ModelExplorer" SelectionMode="Single" SelectionChanged="OnExplorerSelectionChanged" />
+                    <TreeView x:Name="ModelExplorer" SelectionMode="Single" SelectionChanged="OnExplorerSelectionChanged">
+                        <TreeView.ItemTemplate>
+                            <DataTemplate>
+                                <ContentPresenter Content="{Binding Content}" />
+                            </DataTemplate>
+                        </TreeView.ItemTemplate>
+                    </TreeView>
                 </StackPanel>
             </Border>
 
@@ -50,7 +57,9 @@
                             <ComboBox x:Name="ViewpointSelector" Header="Viewpoint for new view" MinWidth="190" />
                             <Button Content="Create View" VerticalAlignment="Bottom" Click="OnCreateViewClicked" />
                         </StackPanel>
-                        <TextBlock x:Name="ViewNotice" TextWrapping="Wrap" />
+                        <ScrollViewer MaxHeight="100" VerticalScrollBarVisibility="Auto">
+                            <TextBlock x:Name="ViewNotice" TextWrapping="Wrap" />
+                        </ScrollViewer>
                     </StackPanel>
                     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                         <Canvas x:Name="DiagramCanvas" Width="1600" Height="1100" Background="Transparent" />
@@ -65,12 +74,14 @@
                             <Border Padding="12">
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="Structure" FontWeight="SemiBold" />
-                                    <Button x:Name="AddPackageButton" Content="Add Package" HorizontalAlignment="Stretch" Click="OnAddPackageClicked" />
-                                    <Button x:Name="AddPartButton" Content="Add Part (type + usage)" HorizontalAlignment="Stretch" Click="OnAddPartClicked" />
+                                    <Button x:Name="AddPackageButton" HorizontalAlignment="Stretch" />
+                                    <Button x:Name="AddPartButton" HorizontalAlignment="Stretch" />
+                                    <Button x:Name="AddPortButton" HorizontalAlignment="Stretch" />
+                                    <TextBlock Text="In a Static structure or Behaviour view, drag Connect from one port onto another to create an interface." TextWrapping="Wrap" />
                                     <TextBlock Text="Behavior" FontWeight="SemiBold" Margin="0,12,0,0" />
-                                    <Button x:Name="AddActionFlowButton" Content="Add Action Flow (2 steps)" HorizontalAlignment="Stretch" Click="OnAddActionFlowClicked" />
-                                    <Button x:Name="AddActionParameterButton" Content="Add Input Parameter" HorizontalAlignment="Stretch" Click="OnAddActionParameterClicked" />
-                                    <TextBlock Text="Drag diagram elements to arrange them. Layout is saved separately from the SysML source." TextWrapping="Wrap" Margin="0,12,0,0" />
+                                    <Button x:Name="AddActionFlowButton" HorizontalAlignment="Stretch" />
+                                    <Button x:Name="AddActionParameterButton" HorizontalAlignment="Stretch" />
+                                    <TextBlock Text="Drag a tool onto an owner in the tree or diagram. Drag tree definitions into a view to instantiate them, or onto an owner in the tree to move them." TextWrapping="Wrap" Margin="0,12,0,0" />
                                 </StackPanel>
                             </Border>
                         </ScrollViewer>

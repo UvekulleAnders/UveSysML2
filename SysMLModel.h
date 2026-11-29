@@ -16,6 +16,10 @@ namespace uve
 		ActionDefinition,
 		ActionUsage,
 		ActionParameter,
+		PortDefinition,
+		PortUsage,
+		InterfaceDefinition,
+		InterfaceUsage,
 		ViewpointDefinition,
 		ViewDefinition,
 		ViewUsage
@@ -76,6 +80,7 @@ namespace uve
 		std::size_t sourceNameEnd{};
 		std::vector<ModelProperty> properties;
 		std::wstring visibility{ L"public" };
+		bool inherited{};
 	};
 
 	struct ModelImport
@@ -100,6 +105,13 @@ namespace uve
 		std::wstring payload;
 	};
 
+	struct ModelInterface
+	{
+		std::wstring id;
+		std::wstring fromId;
+		std::wstring toId;
+	};
+
 	class SysMLModel
 	{
 	public:
@@ -110,8 +122,14 @@ namespace uve
 		bool Save(std::wstring& error);
 		bool AddPart();
 		bool AddActionFlow();
+		bool AddToPackage(std::wstring const& ownerId, bool actionFlow, std::wstring& error);
 		bool AddActionParameter(std::wstring const& actionId);
 		bool AddPackage(std::wstring const& parentId, std::wstring& error);
+		bool CreatePort(std::wstring const& ownerId, std::wstring& error);
+		bool AddInterface(std::wstring const& fromId, std::wstring const& toId, std::wstring& error);
+		bool MoveElement(std::wstring const& elementId, std::wstring const& ownerId, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error);
+		bool InstantiateDefinition(std::wstring const& definitionId, std::wstring& createdId, std::wstring& error);
+		bool InstantiatePortDefinition(std::wstring const& definitionId, std::wstring const& ownerId, std::wstring& createdId, std::wstring& error);
 		bool AddView(ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error);
 		bool SetProperty(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error);
 
@@ -121,11 +139,13 @@ namespace uve
 		std::vector<ModelImport> const& Imports() const noexcept;
 		std::vector<ModelView> const& Views() const noexcept;
 		std::vector<ModelFlow> const& Flows() const noexcept;
+		std::vector<ModelInterface> const& Interfaces() const noexcept;
 		std::vector<std::wstring> const& Diagnostics() const noexcept;
 
 	private:
 		void Parse();
 		void InsertIntoPackage(std::wstring const& text);
+		bool InsertOwnedElement(std::wstring const& ownerId, ModelElementKind kind, std::wstring const& declaration, std::wstring const& name, std::wstring& error);
 		std::wstring UniqueName(std::wstring const& prefix, ModelElementKind kind) const;
 
 		std::wstring m_source;
@@ -136,6 +156,7 @@ namespace uve
 		std::vector<ModelImport> m_imports;
 		std::vector<ModelView> m_views;
 		std::vector<ModelFlow> m_flows;
+		std::vector<ModelInterface> m_interfaces;
 		std::vector<std::wstring> m_diagnostics;
 	};
 }

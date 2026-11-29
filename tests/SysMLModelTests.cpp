@@ -361,6 +361,190 @@ namespace
 		Require(model.Flows().front().kind == L"succession", "Ordered steps should be represented as a succession flow.");
 	}
 
+	std::wstring UniqueId(uve::ModelElement const& element)
+	{
+		auto const property = std::find_if(element.properties.begin(), element.properties.end(), [](uve::ModelProperty const& item) { return item.key == L"uniqueID"; });
+		Require(property != element.properties.end() && !property->editable, "Identity must be a read-only property.");
+		return property->value;
+	}
+
+	void CreatedIdentityPersistsAndIsDistinct()
+	{
+		uve::SysMLModel model;
+		model.NewModel();
+		Require(model.AddPart() && model.AddActionFlow(), "Elements should be created.");
+		std::wstring error;
+		Require(model.AddPackage(model.Elements().front().id, error), "A nested package should be created.");
+		std::vector<std::wstring> ids;
+		for (auto const& element : model.Elements())
+		{
+			if (element.inherited) continue;
+			auto const id = UniqueId(element);
+			Require(id.size() == 36 && std::find(ids.begin(), ids.end(), id) == ids.end(), "Created elements must have distinct GUIDs.");
+			ids.push_back(id);
+		}
+		auto const original = UniqueId(FindElement(model, uve::ModelElementKind::PartDefinition, L"Component_1"));
+		auto const oldId = FindElement(model, uve::ModelElementKind::PartDefinition, L"Component_1").id;
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		Require(model.SetProperty(oldId, L"name", L"Motor", changes, error), "Definition should be renameable.");
+		Require(UniqueId(FindElement(model, uve::ModelElementKind::PartDefinition, L"Motor")) == original, "Rename must preserve metadata.");
+		auto const path = std::filesystem::temp_directory_path() / (L"UveIdentity-" + std::to_wstring(GetCurrentProcessId()) + L".sysml");
+		Require(model.Save(path, error), "Model with identities should save.");
+		uve::SysMLModel reopened;
+		Require(reopened.Open(path, error), "Model with identities should reopen.");
+		Require(UniqueId(FindElement(reopened, uve::ModelElementKind::PartDefinition, L"Motor")) == original, "Identity must persist on disk.");
+		std::filesystem::remove(path);
+	}
+
+	void IdentityDiagnosticsAndOwnership()
+	{
+		std::wstring const guid = L"12345678-1234-1234-1234-123456789abc";
+		std::wstring const metadata = L"@UveElementIdentity { uniqueID = \"" + guid + L"\"; }";
+		std::wstring const source = L"package Root { part def Parent { " + metadata +
+			L" port child; interface link { @UveElementIdentity { uniqueID = \"bad\"; } } } "
+			L"part other { @UveElementIdentity { uniqueID = \"12345678-1234-1234-1234-123456789ABC\"; } } }";
+		uve::SysMLModel model;
+		model.LoadText(source);
+		auto const& parent = FindElement(model, uve::ModelElementKind::PartDefinition, L"Parent");
+		auto const& child = FindElement(model, uve::ModelElementKind::PortUsage, L"child");
+		auto const& link = FindElement(model, uve::ModelElementKind::InterfaceUsage, L"link");
+		Require(child.parentId == parent.id && link.parentId == parent.id, "Ports and interfaces must have their direct owner.");
+		Require(UniqueId(parent) == guid && UniqueId(child) == L"(missing)" && UniqueId(link) == L"(invalid)", "Only directly owned metadata should be read.");
+		Require(std::any_of(model.Diagnostics().begin(), model.Diagnostics().end(), [](std::wstring const& item) { return item.find(L"Duplicate uniqueID:") == 0; }), "Duplicate IDs must be diagnosed case-insensitively.");
+		Require(model.Source() == source, "Parsing must not add IDs to existing elements.");
+	}
+
+	void IdentityDefinitionConflictsAreSafe()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"metadata def UveElementIdentity; package Root {}");
+		auto const before = model.Source();
+		std::wstring error;
+		Require(!model.AddPart() && !model.AddActionFlow() && !model.AddPackage(model.Elements().front().id, error), "Conflicting metadata must block creation.");
+		Require(model.Source() == before && !error.empty(), "Conflict must not change source.");
+		uve::SysMLModel shadowed;
+		shadowed.NewModel();
+		shadowed.LoadText(shadowed.Source() + L"metadata def UveElementIdentity;");
+		auto const shadowedSource = shadowed.Source();
+		Require(!shadowed.AddPart() && shadowed.Source() == shadowedSource, "A later conflicting definition must block creation.");
+	}
+
+	void IdentityMetadataErrorsAndPortDefinitions()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { port def Socket; interface def Connector; "
+			L"part def Outer { port def InnerPort; interface innerInterface; } "
+			L"part broken { @UveElementIdentity { uniqueID = \"not-a-guid\"; } } "
+			L"part repeated { @UveElementIdentity { uniqueID = \"12345678-1234-1234-1234-123456789abc\"; } "
+			L"@UveElementIdentity { uniqueID = \"12345678-1234-1234-1234-123456789abc\"; } } }");
+		FindElement(model, uve::ModelElementKind::PortDefinition, L"Socket");
+		FindElement(model, uve::ModelElementKind::InterfaceDefinition, L"Connector");
+		auto const& outer = FindElement(model, uve::ModelElementKind::PartDefinition, L"Outer");
+		Require(FindElement(model, uve::ModelElementKind::PortDefinition, L"InnerPort").parentId == outer.id, "Nested port definition should have its direct owner.");
+		Require(FindElement(model, uve::ModelElementKind::InterfaceUsage, L"innerInterface").parentId == outer.id, "Nested interface should have its direct owner.");
+		Require(UniqueId(FindElement(model, uve::ModelElementKind::PartUsage, L"broken")) == L"(invalid)", "Malformed GUID should not be accepted.");
+		Require(UniqueId(FindElement(model, uve::ModelElementKind::PartUsage, L"repeated")) == L"(invalid)", "Repeated metadata should not be accepted.");
+	}
+
+	void OwnedPortsAndInterfaces()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { part def Device; action def Run {} }");
+		std::wstring error;
+		auto const part = FindElement(model, uve::ModelElementKind::PartDefinition, L"Device").id;
+		auto const action = FindElement(model, uve::ModelElementKind::ActionDefinition, L"Run").id;
+		Require(model.CreatePort(part, error) && model.CreatePort(part, error) && model.CreatePort(action, error), "Ports should be created under both kinds of definition.");
+		auto const first = FindElement(model, uve::ModelElementKind::PortUsage, L"port_1").id;
+		auto const second = FindElement(model, uve::ModelElementKind::PortUsage, L"port_2").id;
+		auto const third = FindElement(model, uve::ModelElementKind::PortUsage, L"port_3").id;
+		Require(FindElement(model, uve::ModelElementKind::PortUsage, L"port_1").parentId == part, "Port should be directly owned.");
+		Require(UniqueId(FindElement(model, uve::ModelElementKind::PortUsage, L"port_1")).size() == 36, "New port has identity.");
+		auto const before = model.Source();
+		Require(!model.AddInterface(first, third, error) && model.Source() == before, "Ports without a common definition must not connect.");
+		Require(!model.AddInterface(first, first, error) && model.Source() == before, "A port cannot connect to itself.");
+		Require(model.AddInterface(first, second, error), "Two owned ports should connect.");
+		Require(model.Interfaces().size() == 1 && model.Interfaces()[0].fromId == first && model.Interfaces()[0].toId == second, "Interface endpoints must resolve.");
+		auto const& connection = FindElement(model, uve::ModelElementKind::InterfaceUsage, L"interface_1");
+		Require(connection.parentId == part && UniqueId(connection).size() == 36, "Interface should be owned and have identity.");
+		uve::SysMLModel reopened;
+		reopened.LoadText(model.Source());
+		Require(reopened.Interfaces().size() == 1 && reopened.Interfaces()[0].fromId == first && reopened.Interfaces()[0].toId == second, "Connections must survive reopening.");
+	}
+
+	void CreatePortOnTypedUsage()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { part def Device; part instance : Device; action def Run; action use : Run; part unresolved : External; }");
+		std::wstring error;
+		auto const instance = FindElement(model, uve::ModelElementKind::PartUsage, L"instance").id;
+		auto const use = FindElement(model, uve::ModelElementKind::ActionUsage, L"use").id;
+		auto const device = FindElement(model, uve::ModelElementKind::PartDefinition, L"Device").id;
+		auto const run = FindElement(model, uve::ModelElementKind::ActionDefinition, L"Run").id;
+		Require(model.CreatePort(instance, error) && model.CreatePort(use, error), "Ports on typed usages should update their definition.");
+		Require(FindElement(model, uve::ModelElementKind::PortUsage, L"port_1").parentId == device && FindElement(model, uve::ModelElementKind::PortUsage, L"port_2").parentId == run, "Created ports belong to the definitions.");
+		auto const before = model.Source();
+		Require(!model.CreatePort(FindElement(model, uve::ModelElementKind::PartUsage, L"unresolved").id, error) && model.Source() == before, "External types must not be changed or guessed.");
+	}
+
+	void ConnectInheritedPorts()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { part def Device { port signal; } part def Assembly { part left : Device; part right : Device; } }");
+		auto const left = FindElement(model, uve::ModelElementKind::PartUsage, L"left").id;
+		auto const right = FindElement(model, uve::ModelElementKind::PartUsage, L"right").id;
+		auto portFor = [&model](std::wstring const& owner)
+		{
+			auto const port = std::find_if(model.Elements().begin(), model.Elements().end(), [&owner](uve::ModelElement const& item)
+				{ return item.parentId == owner && item.kind == uve::ModelElementKind::PortUsage && item.name == L"signal"; });
+			Require(port != model.Elements().end() && port->inherited, "Typed usages should expose their inherited ports.");
+			return port->id;
+		};
+		auto const leftPort = portFor(left);
+		auto const rightPort = portFor(right);
+		std::wstring error;
+		Require(model.AddInterface(leftPort, rightPort, error), "Ports on sibling usages should connect.");
+		Require(model.Source().find(L"connect left.signal to right.signal") != std::wstring::npos, "Interface must retain the usage-qualified endpoints.");
+		uve::SysMLModel reopened;
+		reopened.LoadText(model.Source());
+		Require(reopened.Interfaces().size() == 1 && reopened.Interfaces()[0].fromId == leftPort && reopened.Interfaces()[0].toId == rightPort, "Inherited endpoints should resolve after reload.");
+	}
+
+	void MoveAndInstantiateDefinitions()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { package One { part def Engine; } package Two; }");
+		auto const engine = FindElement(model, uve::ModelElementKind::PartDefinition, L"Engine").id;
+		auto const two = FindElement(model, uve::ModelElementKind::Package, L"Two").id;
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		std::wstring error;
+		Require(model.MoveElement(engine, two, changes, error), "Unreferenced definition should move.");
+		Require(changes.size() == 1 && FindElement(model, uve::ModelElementKind::PartDefinition, L"Engine").parentId == two, "Move must update ownership and ID remapping.");
+		auto const movedId = changes[0].second;
+		std::wstring created;
+		Require(model.InstantiateDefinition(movedId, created, error), "Definition should instantiate.");
+		Require(!created.empty() && FindElement(model, uve::ModelElementKind::PartUsage, L"Engine_1").parentId == two, "New usage should be in the definition's owner.");
+		auto const before = model.Source();
+		Require(!model.MoveElement(movedId, FindElement(model, uve::ModelElementKind::Package, L"One").id, changes, error) && model.Source() == before, "Referenced definitions must not move.");
+	}
+
+	void CreateToolsInSelectedPackageAndInstantiatePort()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Root { port def Socket; package Nested; part def Device; part device : Device; }");
+		auto const package = FindElement(model, uve::ModelElementKind::Package, L"Nested").id;
+		std::wstring error;
+		Require(model.AddToPackage(package, false, error) && model.AddToPackage(package, true, error), "Toolbox elements should be created in the target package.");
+		Require(FindElement(model, uve::ModelElementKind::PartDefinition, L"Component_1").parentId == package, "Part definition should be inside the target package.");
+		Require(FindElement(model, uve::ModelElementKind::ActionDefinition, L"Behavior_1").parentId == package, "Action definition should be inside the target package.");
+		auto const socket = FindElement(model, uve::ModelElementKind::PortDefinition, L"Socket").id;
+		auto const device = FindElement(model, uve::ModelElementKind::PartUsage, L"device").id;
+		std::wstring created;
+		Require(model.InstantiatePortDefinition(socket, device, created, error), "Port definition should instantiate on a typed part.");
+		auto const& port = FindElement(model, uve::ModelElementKind::PortUsage, L"Socket_1");
+		Require(port.id == created && port.parentId == FindElement(model, uve::ModelElementKind::PartDefinition, L"Device").id, "Typed port should be declared on the part definition.");
+		Require(model.Source().find(L"port Socket_1 : Socket") != std::wstring::npos, "Port usage should refer to its definition.");
+	}
+
 	void AddActionParameterRequiresAndUsesSelectedAction()
 	{
 		uve::SysMLModel model;
@@ -371,6 +555,24 @@ namespace
 		auto const& parameter = FindElement(model, uve::ModelElementKind::ActionParameter, L"input_1");
 		Require(parameter.parentId == action.id, "Created parameter should belong to selected action.");
 		Require(model.Source().find(L"in item input_1;") != std::wstring::npos, "Created parameter should be added to SysML source.");
+	}
+
+	void AddParameterKeepsActionSyntaxAndIdentity()
+	{
+		uve::SysMLModel model;
+		model.NewModel();
+		Require(model.AddActionFlow(), "Action flow should be created.");
+		auto const& step = FindElement(model, uve::ModelElementKind::ActionUsage, L"Start");
+		auto const stepId = step.id;
+		auto const identity = UniqueId(step);
+		Require(model.AddActionParameter(stepId), "Parameter should be added to an action usage body.");
+		Require(UniqueId(FindElement(model, uve::ModelElementKind::ActionUsage, L"Start")) == identity, "Adding a parameter must preserve action identity.");
+		Require(FindElement(model, uve::ModelElementKind::ActionParameter, L"input_1").parentId == stepId, "Parameter should belong to the selected step.");
+		Require(model.Flows().size() == 1, "Adding a parameter must preserve the succession.");
+		model.LoadText(L"action def Run { action step; }");
+		auto const id = FindElement(model, uve::ModelElementKind::ActionUsage, L"step").id;
+		Require(model.AddActionParameter(id), "A semicolon action should be converted to a body.");
+		Require(FindElement(model, uve::ModelElementKind::ActionParameter, L"input_1").parentId == id, "Parameter should belong to the converted action.");
 	}
 
 	void ParserRecognizesFlowMessageAndSuccession()
@@ -460,7 +662,17 @@ int main()
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
 		{ "AddActionFlowCreatesOrderedSteps", AddActionFlowCreatesOrderedSteps },
+		{ "CreatedIdentityPersistsAndIsDistinct", CreatedIdentityPersistsAndIsDistinct },
+		{ "IdentityDiagnosticsAndOwnership", IdentityDiagnosticsAndOwnership },
+		{ "IdentityDefinitionConflictsAreSafe", IdentityDefinitionConflictsAreSafe },
+		{ "IdentityMetadataErrorsAndPortDefinitions", IdentityMetadataErrorsAndPortDefinitions },
+		{ "OwnedPortsAndInterfaces", OwnedPortsAndInterfaces },
+		{ "CreatePortOnTypedUsage", CreatePortOnTypedUsage },
+		{ "ConnectInheritedPorts", ConnectInheritedPorts },
+		{ "MoveAndInstantiateDefinitions", MoveAndInstantiateDefinitions },
+		{ "CreateToolsInSelectedPackageAndInstantiatePort", CreateToolsInSelectedPackageAndInstantiatePort },
 		{ "AddActionParameterRequiresAndUsesSelectedAction", AddActionParameterRequiresAndUsesSelectedAction },
+		{ "AddParameterKeepsActionSyntaxAndIdentity", AddParameterKeepsActionSyntaxAndIdentity },
 		{ "ParserRecognizesFlowMessageAndSuccession", ParserRecognizesFlowMessageAndSuccession },
 		{ "SetPropertyEditsNameAndReportsIdChange", SetPropertyEditsNameAndReportsIdChange },
 		{ "SetPropertyRejectsInvalidNameAndType", SetPropertyRejectsInvalidNameAndType },

@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "MainWindow.xaml.h"
+#include "UveVersion.h"
 #include <commdlg.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Text.h>
@@ -34,11 +35,104 @@ namespace
         case uve::ModelElementKind::ActionDefinition: return L"Action Definition";
         case uve::ModelElementKind::ActionUsage: return L"Action Step";
         case uve::ModelElementKind::ActionParameter: return L"Action Parameter";
+        case uve::ModelElementKind::PortDefinition: return L"Port Definition";
+        case uve::ModelElementKind::PortUsage: return L"Port Usage";
+        case uve::ModelElementKind::InterfaceDefinition: return L"Interface Definition";
+        case uve::ModelElementKind::InterfaceUsage: return L"Interface Usage";
         case uve::ModelElementKind::ViewpointDefinition: return L"Viewpoint Definition";
         case uve::ModelElementKind::ViewDefinition: return L"View Definition";
         case uve::ModelElementKind::ViewUsage: return L"View";
         }
         return L"Element";
+    }
+
+    FrameworkElement ExplorerIcon(uve::ModelElementKind kind, TextBlock const& label)
+    {
+        Grid icon;
+        icon.Width(16);
+        icon.Height(16);
+        icon.VerticalAlignment(VerticalAlignment::Center);
+        icon.IsHitTestVisible(false);
+
+        auto bindForeground = [&label](FrameworkElement const& target, DependencyProperty const& property)
+        {
+            Data::Binding binding;
+            binding.Source(label);
+            binding.Path(PropertyPath{ L"Foreground" });
+            target.SetBinding(property, binding);
+        };
+
+        if (kind == uve::ModelElementKind::Package)
+        {
+            Border tab;
+            tab.Width(7);
+            tab.Height(4);
+            bindForeground(tab, Border::BorderBrushProperty());
+            tab.BorderThickness(Thickness{ 1, 1, 1, 0 });
+            tab.HorizontalAlignment(HorizontalAlignment::Left);
+            tab.VerticalAlignment(VerticalAlignment::Top);
+            tab.Margin(Thickness{ 1, 1, 0, 0 });
+            icon.Children().Append(tab);
+            Border body;
+            bindForeground(body, Border::BorderBrushProperty());
+            body.BorderThickness(Thickness{ 1, 1, 1, 1 });
+            body.Margin(Thickness{ 1, 4, 1, 2 });
+            icon.Children().Append(body);
+            return icon;
+        }
+
+        bool const usage = kind == uve::ModelElementKind::PartUsage ||
+            kind == uve::ModelElementKind::ActionUsage || kind == uve::ModelElementKind::ViewUsage ||
+            kind == uve::ModelElementKind::ActionParameter || kind == uve::ModelElementKind::PortUsage ||
+            kind == uve::ModelElementKind::InterfaceUsage;
+        Border outline;
+        outline.Margin(Thickness{ 1, 1, 1, 1 });
+        bindForeground(outline, Border::BorderBrushProperty());
+        outline.BorderThickness(Thickness{ 1, 1, 1, 1 });
+        if (usage) outline.CornerRadius(CornerRadius{ 3, 3, 3, 3 });
+        icon.Children().Append(outline);
+
+        TextBlock symbol;
+        switch (kind)
+        {
+        case uve::ModelElementKind::PartDefinition:
+        case uve::ModelElementKind::PartUsage: symbol.Text(L"P"); break;
+        case uve::ModelElementKind::ActionDefinition:
+        case uve::ModelElementKind::ActionUsage: symbol.Text(L"A"); break;
+        case uve::ModelElementKind::ActionParameter: symbol.Text(L"I"); break;
+        case uve::ModelElementKind::PortDefinition:
+        case uve::ModelElementKind::PortUsage: symbol.Text(L"Pt"); break;
+        case uve::ModelElementKind::InterfaceDefinition:
+        case uve::ModelElementKind::InterfaceUsage: symbol.Text(L"If"); break;
+        case uve::ModelElementKind::ViewpointDefinition: symbol.Text(L"Vp"); break;
+        case uve::ModelElementKind::ViewDefinition:
+        case uve::ModelElementKind::ViewUsage: symbol.Text(L"V"); break;
+        default: break;
+        }
+        symbol.FontSize(8);
+        bindForeground(symbol, TextBlock::ForegroundProperty());
+        symbol.HorizontalAlignment(HorizontalAlignment::Center);
+        symbol.VerticalAlignment(VerticalAlignment::Center);
+        icon.Children().Append(symbol);
+        return icon;
+    }
+
+    Grid ExplorerHeader(uve::ModelElement const& element)
+    {
+        TextBlock label;
+        label.Text(hstring{ element.name });
+        label.TextWrapping(TextWrapping::Wrap);
+        label.Margin(Thickness{ 6, 0, 0, 0 });
+        Grid header;
+        ColumnDefinition iconColumn;
+        iconColumn.Width(GridLength{ 16, GridUnitType::Pixel });
+        header.ColumnDefinitions().Append(iconColumn);
+        header.ColumnDefinitions().Append(ColumnDefinition{});
+        header.Tag(box_value(hstring{ element.id }));
+        header.Children().Append(ExplorerIcon(element.kind, label));
+        Grid::SetColumn(label, 1);
+        header.Children().Append(label);
+        return header;
     }
 
     winrt::Windows::UI::Color ElementColor(uve::ModelElementKind kind)
@@ -91,20 +185,224 @@ namespace winrt::UveSysML2::implementation
     MainWindow::MainWindow()
     {
         InitializeComponent();
+        auto tool = [this](Button const& button, std::wstring const& labelText, std::wstring const& kind, uve::ModelElementKind iconKind)
+        {
+            TextBlock label;
+            label.Text(hstring{ labelText });
+            label.Margin(Thickness{ 8, 0, 0, 0 });
+            StackPanel content;
+            content.Orientation(Orientation::Horizontal);
+            content.Children().Append(ExplorerIcon(iconKind, label));
+            content.Children().Append(label);
+            button.Content(content);
+            Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(button, hstring{ labelText });
+            ConfigureDragSource(button, kind, L"");
+        };
+        tool(AddPackageButton(), L"Package", L"package", uve::ModelElementKind::Package);
+        tool(AddPartButton(), L"Part (definition and usage)", L"part", uve::ModelElementKind::PartDefinition);
+        tool(AddPortButton(), L"Port", L"port-tool", uve::ModelElementKind::PortUsage);
+        tool(AddActionFlowButton(), L"Action flow", L"action", uve::ModelElementKind::ActionDefinition);
+        tool(AddActionParameterButton(), L"Input parameter", L"parameter", uve::ModelElementKind::ActionParameter);
+        ConfigureDropTarget(DiagramCanvas(), L"", true);
         for (auto const& rule : uve::BuiltinViewpoints()) ViewpointSelector().Items().Append(box_value(hstring{ rule.name }));
         ViewpointSelector().SelectedIndex(0);
         m_model.NewModel();
         RenderModel();
     }
 
+    void MainWindow::ConfigureDragSource(UIElement const& source, std::wstring const& kind, std::wstring const& id)
+    {
+        source.CanDrag(true);
+        source.DragStarting([this, kind, id](UIElement const&, DragStartingEventArgs const& args)
+        {
+            m_dragSourceKind = kind;
+            m_dragSourceId = id;
+            args.Data().SetText(L"UveSysML2 element");
+            args.AllowedOperations(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Copy);
+            SetStatus(L"Drag onto an owner or view.");
+        });
+        source.DropCompleted([this](UIElement const&, DropCompletedEventArgs const&)
+        {
+            m_dragSourceKind.clear();
+            m_dragSourceId.clear();
+        });
+    }
+
+    void MainWindow::ConfigureDropTarget(UIElement const& target, std::wstring const& id, bool canvas)
+    {
+        target.AllowDrop(true);
+        target.DragOver([this](IInspectable const&, DragEventArgs const& args)
+        {
+            if (m_dragSourceKind.empty()) return;
+            args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Copy);
+            args.Handled(true);
+        });
+        target.Drop([this, id, canvas](IInspectable const&, DragEventArgs const& args)
+        {
+            if (m_dragSourceKind.empty()) return;
+            auto const point = args.GetPosition(DiagramCanvas());
+            args.Handled(true);
+            HandleDrop(id, canvas, point);
+        });
+    }
+
+    void MainWindow::HandleDrop(std::wstring const& targetId, bool canvas, Windows::Foundation::Point const& point)
+    {
+        auto const kind = m_dragSourceKind;
+        auto const sourceId = m_dragSourceId;
+        std::vector<std::wstring> previousIds;
+        if (canvas)
+            for (auto const& element : m_model.Elements()) previousIds.push_back(element.id);
+        m_dragSourceKind.clear();
+        m_dragSourceId.clear();
+        auto destination = targetId;
+        if (canvas)
+        {
+            auto const children = DiagramCanvas().Children();
+            for (auto index = children.Size(); index > 0; --index)
+            {
+                auto const card = children.GetAt(index - 1).try_as<Border>();
+                if (!card || !card.Tag()) continue;
+                auto const left = Canvas::GetLeft(card);
+                auto const top = Canvas::GetTop(card);
+                if (point.X >= left && point.X <= left + card.ActualWidth() && point.Y >= top && point.Y <= top + card.ActualHeight())
+                {
+                    destination = unbox_value<hstring>(card.Tag()).c_str();
+                    break;
+                }
+            }
+        }
+        auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
+            { return view.id == m_layout.ActiveView(); });
+        auto const rules = active == m_model.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
+        if (canvas && !rules)
+        {
+            SetStatus(L"Create or select a view before dropping onto the diagram.");
+            return;
+        }
+        bool const canConnect = rules && (rules->kind == uve::ViewpointKind::StaticStructure || rules->kind == uve::ViewpointKind::Behaviour);
+        auto find = [this](std::wstring const& id)
+        {
+            return std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&id](uve::ModelElement const& element) { return element.id == id; });
+        };
+        auto source = find(sourceId);
+        auto target = find(destination);
+        std::wstring error;
+        std::wstring createdId;
+        bool success = false;
+        if ((kind == L"port-link" || kind == L"tree") && source != m_model.Elements().end() &&
+            source->kind == uve::ModelElementKind::PortUsage && target != m_model.Elements().end() && target->kind == uve::ModelElementKind::PortUsage)
+        {
+            if (!canConnect) error = L"Interfaces can only be created in a Static structure or Behaviour view.";
+            else success = m_model.AddInterface(sourceId, destination, error);
+        }
+        else if (kind == L"tree" && canvas)
+        {
+            if (source == m_model.Elements().end()) error = L"The dragged element no longer exists.";
+            else if (source->kind == uve::ModelElementKind::PortDefinition)
+            {
+                if (!canConnect) error = L"Ports are available in Static structure or Behaviour views.";
+                else success = m_model.InstantiatePortDefinition(sourceId, destination, createdId, error);
+                if (success)
+                {
+                    auto const created = find(createdId);
+                    if (created != m_model.Elements().end())
+                    {
+                        auto const inherited = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&destination, &created](uve::ModelElement const& element)
+                            { return element.parentId == destination && element.name == created->name && element.inherited; });
+                        if (inherited != m_model.Elements().end()) createdId = inherited->id;
+                    }
+                }
+            }
+            else if (rules && ((source->kind == uve::ModelElementKind::PartDefinition && !uve::IncludesElement(*rules, uve::ModelElementKind::PartUsage)) ||
+                (source->kind == uve::ModelElementKind::ActionDefinition && !uve::IncludesElement(*rules, uve::ModelElementKind::ActionUsage))))
+                error = L"This definition cannot be instantiated in the selected view.";
+            else success = m_model.InstantiateDefinition(sourceId, createdId, error);
+        }
+        else if (kind == L"tree" && !canvas)
+        {
+            std::vector<std::pair<std::wstring, std::wstring>> changes;
+            success = m_model.MoveElement(sourceId, destination, changes, error);
+            if (success)
+            {
+                m_layout.RemapElementIds(changes);
+                for (auto const& [oldId, newId] : changes)
+                    if (m_selectedElementId == oldId) m_selectedElementId = newId;
+            }
+        }
+        else if (kind == L"port-tool")
+        {
+            if (canvas && !canConnect) error = L"Ports are available in Static structure or Behaviour views.";
+            else success = m_model.CreatePort(destination, error);
+        }
+        else
+        {
+            if (destination.empty())
+            {
+                auto const root = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [](uve::ModelElement const& element)
+                    { return element.kind == uve::ModelElementKind::Package && element.parentId.empty(); });
+                if (root != m_model.Elements().end()) destination = root->id;
+            }
+            if (kind == L"package") success = m_model.AddPackage(destination, error);
+            else if (kind == L"part" || kind == L"action") success = m_model.AddToPackage(destination, kind == L"action", error);
+            else if (kind == L"parameter")
+            {
+                success = m_model.AddActionParameter(destination);
+                if (!success) error = L"Drop the parameter onto an action definition or usage.";
+            }
+            else error = L"Drop a port onto another port to create an interface.";
+        }
+        if (!success)
+        {
+            SetStatus(error);
+            return;
+        }
+        if (canvas && createdId.empty() && (kind == L"part" || kind == L"action" || kind == L"port-tool"))
+        {
+            auto const desiredKind = kind == L"part" ? uve::ModelElementKind::PartDefinition :
+                kind == L"action" ? uve::ModelElementKind::ActionDefinition : uve::ModelElementKind::PortUsage;
+            auto const created = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&previousIds, desiredKind, &destination, &kind](uve::ModelElement const& element)
+                { return element.kind == desiredKind && std::find(previousIds.begin(), previousIds.end(), element.id) == previousIds.end() &&
+                    (kind != L"port-tool" || element.parentId == destination); });
+            if (created != m_model.Elements().end()) createdId = created->id;
+            else if (kind == L"port-tool")
+            {
+                auto const port = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&previousIds](uve::ModelElement const& element)
+                    { return element.kind == uve::ModelElementKind::PortUsage && std::find(previousIds.begin(), previousIds.end(), element.id) == previousIds.end(); });
+                if (port != m_model.Elements().end()) createdId = port->id;
+            }
+        }
+        if (!createdId.empty()) m_layout.SetPosition(createdId, { point.X, point.Y });
+        m_isDirty = true;
+        RenderModel();
+        SetStatus(L"Model updated. Save the model to persist the change.");
+    }
+
     void MainWindow::OnNewClicked(IInspectable const&, RoutedEventArgs const&)
     {
         m_model.NewModel();
+        m_resetExplorerExpansion = true;
         m_layout.Clear();
         m_selectedElementId.clear();
         m_isDirty = false;
         RenderModel();
         SetStatus(L"New model. Add elements with the toolbox, then save the .sysml file.");
+    }
+
+    void MainWindow::OnAboutClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        std::wstring const packageVersion = UVE_PACKAGE_VERSION;
+        auto const first = packageVersion.find(L'.');
+        auto const second = packageVersion.find(L'.', first + 1);
+        auto const third = packageVersion.find(L'.', second + 1);
+        ContentDialog dialog;
+        dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
+        dialog.Title(box_value(L"About UveSysML2"));
+        dialog.Content(box_value(hstring{ L"Version " + packageVersion.substr(0, second) +
+            L"\nBuild " + packageVersion.substr(second + 1, third - second - 1) +
+            L"\nBuild date " UVE_BUILD_DATE }));
+        dialog.CloseButtonText(L"Close");
+        dialog.ShowAsync();
     }
 
     void MainWindow::OnOpenClicked(IInspectable const&, RoutedEventArgs const&)
@@ -119,6 +417,7 @@ namespace winrt::UveSysML2::implementation
             return;
         }
         m_model = std::move(loadedModel);
+        m_resetExplorerExpansion = true;
         m_layout.Clear();
         m_selectedElementId.clear();
         std::vector<std::pair<std::wstring, std::wstring>> legacyCandidates;
@@ -152,7 +451,7 @@ namespace winrt::UveSysML2::implementation
             { return view.id == m_layout.ActiveView(); }))
         {
             m_layout.SetActiveView(L"");
-            SetStatus(L"The saved active view is not present in this model; showing all elements.");
+            SetStatus(L"The saved active view is not present in this model; no view is selected.");
         }
         RenderModel();
     }
@@ -170,47 +469,6 @@ namespace winrt::UveSysML2::implementation
     void MainWindow::OnSaveViewClicked(IInspectable const&, RoutedEventArgs const&)
     {
         SaveView();
-    }
-
-    void MainWindow::OnAddPartClicked(IInspectable const&, RoutedEventArgs const&)
-    {
-        m_model.AddPart();
-        m_isDirty = true;
-        RenderModel();
-        SetStatus(L"Part definition and usage added. Save the model to write the .sysml file.");
-    }
-
-    void MainWindow::OnAddPackageClicked(IInspectable const&, RoutedEventArgs const&)
-    {
-        std::wstring error;
-        if (!m_model.AddPackage(m_selectedElementId, error))
-        {
-            SetStatus(error);
-            return;
-        }
-        m_isDirty = true;
-        RenderModel();
-        SetStatus(L"Package added. Save the model to persist the SysML source.");
-    }
-
-    void MainWindow::OnAddActionFlowClicked(IInspectable const&, RoutedEventArgs const&)
-    {
-        m_model.AddActionFlow();
-        m_isDirty = true;
-        RenderModel();
-        SetStatus(L"Action definition with two ordered steps added. Save the model to write the .sysml file.");
-    }
-
-    void MainWindow::OnAddActionParameterClicked(IInspectable const&, RoutedEventArgs const&)
-    {
-        if (!m_model.AddActionParameter(m_selectedElementId))
-        {
-            SetStatus(L"Select an action definition or action usage before adding a parameter.");
-            return;
-        }
-        m_isDirty = true;
-        RenderModel();
-        SetStatus(L"Input parameter added to the selected action.");
     }
 
     void MainWindow::OnCreateViewClicked(IInspectable const&, RoutedEventArgs const&)
@@ -412,12 +670,13 @@ namespace winrt::UveSysML2::implementation
         auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
             { return view.id == m_layout.ActiveView(); });
         auto const rules = active == m_model.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
+        bool const canConnectPorts = rules && (rules->kind == uve::ViewpointKind::StaticStructure || rules->kind == uve::ViewpointKind::Behaviour);
         ViewSelector().Items().Clear();
-        ComboBoxItem all;
-        all.Content(box_value(L"All elements"));
-        all.Tag(box_value(hstring{}));
-        ViewSelector().Items().Append(all);
-        ViewSelector().SelectedItem(all);
+        ComboBoxItem noView;
+        noView.Content(box_value(L"No view"));
+        noView.Tag(box_value(hstring{}));
+        ViewSelector().Items().Append(noView);
+        ViewSelector().SelectedItem(noView);
         for (auto const& view : m_model.Views())
         {
             ComboBoxItem item;
@@ -428,14 +687,32 @@ namespace winrt::UveSysML2::implementation
         }
         AddPackageButton().IsEnabled(!rules);
         AddPartButton().IsEnabled(!rules || rules->allowPart);
+        AddPortButton().IsEnabled(true);
         AddActionFlowButton().IsEnabled(!rules || rules->allowActionFlow);
         AddActionParameterButton().IsEnabled(!rules || rules->allowActionParameter);
-        auto included = [rules](uve::ModelElementKind kind)
+        auto included = [rules, canConnectPorts](uve::ModelElementKind kind)
         {
             if (kind == uve::ModelElementKind::ViewDefinition || kind == uve::ModelElementKind::ViewpointDefinition ||
                 kind == uve::ModelElementKind::ViewUsage) return false;
-            return !rules || uve::IncludesElement(*rules, kind);
+            if (kind == uve::ModelElementKind::PortDefinition || kind == uve::ModelElementKind::PortUsage ||
+                kind == uve::ModelElementKind::InterfaceDefinition || kind == uve::ModelElementKind::InterfaceUsage)
+                return canConnectPorts && kind != uve::ModelElementKind::InterfaceUsage && uve::IncludesElement(*rules, kind);
+            return rules && uve::IncludesElement(*rules, kind);
         };
+        std::unordered_map<std::wstring, bool> expansion;
+        if (!m_resetExplorerExpansion)
+        {
+            std::function<void(TreeViewNode const&)> rememberExpansion;
+            rememberExpansion = [&expansion, &rememberExpansion](TreeViewNode const& node)
+            {
+                auto const header = node.Content().try_as<FrameworkElement>();
+                if (header && header.Tag())
+                    expansion.emplace(std::wstring(unbox_value<hstring>(header.Tag()).c_str()), node.IsExpanded());
+                for (auto const& child : node.Children()) rememberExpansion(child);
+            };
+            for (auto const& root : ModelExplorer().RootNodes()) rememberExpansion(root);
+        }
+        m_resetExplorerExpansion = false;
         ModelExplorer().RootNodes().Clear();
         DiagramCanvas().Children().Clear();
         std::unordered_map<std::wstring, uve::ElementPosition> positions;
@@ -447,11 +724,25 @@ namespace winrt::UveSysML2::implementation
             for (auto const& entry : m_model.Imports())
             {
                 if (entry.ownerId != ownerId) continue;
-                TextBlock header;
+                TextBlock labelText;
                 auto label = entry.declaration;
                 label += entry.resolved ? L" (resolved)" : L" (unresolved)";
-                header.Text(hstring{ label });
-                header.TextWrapping(TextWrapping::Wrap);
+                labelText.Text(hstring{ label });
+                labelText.TextWrapping(TextWrapping::Wrap);
+                TextBlock icon;
+                icon.Text(L"\u2192");
+                icon.Width(16);
+                icon.TextAlignment(TextAlignment::Center);
+                icon.VerticalAlignment(VerticalAlignment::Center);
+                labelText.Margin(Thickness{ 6, 0, 0, 0 });
+                Grid header;
+                ColumnDefinition iconColumn;
+                iconColumn.Width(GridLength{ 16, GridUnitType::Pixel });
+                header.ColumnDefinitions().Append(iconColumn);
+                header.ColumnDefinitions().Append(ColumnDefinition{});
+                header.Children().Append(icon);
+                Grid::SetColumn(labelText, 1);
+                header.Children().Append(labelText);
                 auto detail = entry.diagnostic;
                 if (entry.resolved)
                 {
@@ -471,22 +762,19 @@ namespace winrt::UveSysML2::implementation
         };
 
         std::function<void(TreeViewNode const&, std::wstring const&)> appendChildren;
-        appendChildren = [this, &appendChildren, &selectedElementFound, &appendImports](TreeViewNode const& parentItem, std::wstring const& parentId)
+        appendChildren = [this, &appendChildren, &selectedElementFound, &appendImports, &expansion](TreeViewNode const& parentItem, std::wstring const& parentId)
         {
             for (auto const& element : m_model.Elements())
             {
                 if (element.parentId != parentId) continue;
 
-                auto label = element.kind == uve::ModelElementKind::Package
-                    ? L"[Package] " + element.name
-                    : KindLabel(element.kind) + L"  " + element.name;
                 TreeViewNode node;
-                TextBlock header;
-                header.Text(hstring{ label });
-                header.TextWrapping(TextWrapping::Wrap);
+                auto const header = ExplorerHeader(element);
+                ConfigureDragSource(header, L"tree", element.id);
+                ConfigureDropTarget(header, element.id, false);
                 node.Content(header);
-                header.Tag(box_value(hstring{ element.id }));
-                node.IsExpanded(true);
+                auto const state = expansion.find(element.id);
+                node.IsExpanded(state == expansion.end() || state->second);
                 parentItem.Children().Append(node);
 
                 if (element.id == m_selectedElementId)
@@ -505,16 +793,13 @@ namespace winrt::UveSysML2::implementation
             if (included(element.kind)) positions.emplace(element.id, m_layout.Position(element.id, order++));
             if (!element.parentId.empty()) continue;
 
-            auto label = element.kind == uve::ModelElementKind::Package
-                ? L"[Package] " + element.name
-                : KindLabel(element.kind) + L"  " + element.name;
             TreeViewNode rootNode;
-            TextBlock header;
-            header.Text(hstring{ label });
-            header.TextWrapping(TextWrapping::Wrap);
+            auto const header = ExplorerHeader(element);
+            ConfigureDragSource(header, L"tree", element.id);
+            ConfigureDropTarget(header, element.id, false);
             rootNode.Content(header);
-            header.Tag(box_value(hstring{ element.id }));
-            rootNode.IsExpanded(true);
+            auto const state = expansion.find(element.id);
+            rootNode.IsExpanded(state == expansion.end() || state->second);
             ModelExplorer().RootNodes().Append(rootNode);
             if (element.id == m_selectedElementId)
             {
@@ -529,7 +814,7 @@ namespace winrt::UveSysML2::implementation
         std::size_t hiddenFlows{};
         for (auto const& flow : m_model.Flows())
         {
-            if (rules && !rules->includeFlows) continue;
+            if (!rules || !rules->includeFlows) continue;
             auto const from = positions.find(flow.fromId);
             auto const to = positions.find(flow.toId);
             if (from == positions.end() || to == positions.end()) { ++hiddenFlows; continue; }
@@ -542,6 +827,34 @@ namespace winrt::UveSysML2::implementation
             line.StrokeThickness(2.0);
             line.IsHitTestVisible(false);
             DiagramCanvas().Children().Append(line);
+        }
+        if (canConnectPorts)
+        {
+            for (auto const& connection : m_model.Interfaces())
+            {
+                auto const from = positions.find(connection.fromId);
+                auto const to = positions.find(connection.toId);
+                if (from == positions.end() || to == positions.end()) continue;
+                Microsoft::UI::Xaml::Shapes::Line line;
+                line.X1(from->second.x + 220.0);
+                line.Y1(from->second.y + 48.0);
+                line.X2(to->second.x);
+                line.Y2(to->second.y + 48.0);
+                line.Stroke(Microsoft::UI::Xaml::Media::SolidColorBrush(Windows::UI::Color{ 255, 0, 100, 145 }));
+                line.StrokeThickness(2.0);
+                line.IsHitTestVisible(false);
+                DiagramCanvas().Children().Append(line);
+                auto const interfaceElement = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&connection](uve::ModelElement const& element) { return element.id == connection.id; });
+                if (interfaceElement != m_model.Elements().end())
+                {
+                    Button label;
+                    label.Content(box_value(hstring{ interfaceElement->name }));
+                    Canvas::SetLeft(label, (line.X1() + line.X2()) / 2);
+                    Canvas::SetTop(label, (line.Y1() + line.Y2()) / 2);
+                    label.Click([this, id = connection.id](IInspectable const&, RoutedEventArgs const&) { SelectElement(id); });
+                    DiagramCanvas().Children().Append(label);
+                }
+            }
         }
 
         for (auto const& element : m_model.Elements())
@@ -559,6 +872,21 @@ namespace winrt::UveSysML2::implementation
             subtitle.FontSize(12.0);
             content.Children().Append(title);
             content.Children().Append(subtitle);
+            Border connectHandle{ nullptr };
+            if (canConnectPorts && element.kind == uve::ModelElementKind::PortUsage)
+            {
+                connectHandle = Border{};
+                TextBlock caption;
+                caption.Text(L"Connect");
+                caption.FontSize(12);
+                connectHandle.Child(caption);
+                connectHandle.Padding(Thickness{ 5, 2, 5, 2 });
+                connectHandle.HorizontalAlignment(HorizontalAlignment::Left);
+                connectHandle.BorderBrush(Microsoft::UI::Xaml::Media::SolidColorBrush(Windows::UI::Color{ 255, 0, 100, 145 }));
+                connectHandle.BorderThickness(Thickness{ 1, 1, 1, 1 });
+                ConfigureDragSource(connectHandle, L"port-link", element.id);
+                content.Children().Append(connectHandle);
+            }
 
             Border card;
             card.Width(220.0);
@@ -573,8 +901,14 @@ namespace winrt::UveSysML2::implementation
             Canvas::SetTop(card, position.y);
 
             auto const id = element.id;
-            card.PointerPressed([this, id](IInspectable const& sender, Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args)
+            card.PointerPressed([this, id, connectHandle](IInspectable const& sender, Microsoft::UI::Xaml::Input::PointerRoutedEventArgs const& args)
             {
+                auto origin = args.OriginalSource().try_as<DependencyObject>();
+                while (origin && connectHandle)
+                {
+                    if (origin == connectHandle) return;
+                    origin = Microsoft::UI::Xaml::Media::VisualTreeHelper::GetParent(origin);
+                }
                 SelectElement(id);
                 m_draggedElement = sender.as<FrameworkElement>();
                 m_draggedElementId = id;
@@ -608,15 +942,19 @@ namespace winrt::UveSysML2::implementation
             });
             DiagramCanvas().Children().Append(card);
         }
-        std::wstring notice;
+        std::wstring notice = rules ? L"" : L"Create or select a view to display model elements.";
         if (rules && !rules->includeFlows)
             notice = L"Part relationships and ownership edges are not yet parsed or rendered.";
         if (hiddenFlows) notice += L" " + std::to_wstring(hiddenFlows) + L" flow(s) have endpoints outside this view.";
         for (auto const& diagnostic : m_model.Diagnostics())
         {
             if (diagnostic.find(L"Unresolved relationship:") == 0 ||
+                diagnostic.find(L"Unresolved interface endpoints:") == 0 ||
                 diagnostic.find(L"Unsupported view definition for ") == 0 ||
-                diagnostic.find(L"Duplicate view or viewpoint name:") == 0) notice += L" " + diagnostic;
+                diagnostic.find(L"Duplicate view or viewpoint name:") == 0 ||
+                diagnostic.find(L"Missing uniqueID metadata:") == 0 ||
+                diagnostic.find(L"Invalid or repeated uniqueID metadata:") == 0 ||
+                diagnostic.find(L"Duplicate uniqueID:") == 0) notice += L" " + diagnostic;
         }
         ViewNotice().Text(hstring{ notice });
         if (!selectedElementFound) m_selectedElementId.clear();

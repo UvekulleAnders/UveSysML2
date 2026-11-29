@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#pragma comment(lib, "Ole32.lib")
+
 namespace
 {
 	struct Token
@@ -98,6 +100,10 @@ namespace
 		case uve::ModelElementKind::ActionDefinition: return L"action-definition";
 		case uve::ModelElementKind::ActionUsage: return L"action";
 		case uve::ModelElementKind::ActionParameter: return L"action-parameter";
+		case uve::ModelElementKind::PortDefinition: return L"port-definition";
+		case uve::ModelElementKind::PortUsage: return L"port";
+		case uve::ModelElementKind::InterfaceDefinition: return L"interface-definition";
+		case uve::ModelElementKind::InterfaceUsage: return L"interface";
 		case uve::ModelElementKind::ViewpointDefinition: return L"viewpoint-definition";
 		case uve::ModelElementKind::ViewDefinition: return L"view-definition";
 		case uve::ModelElementKind::ViewUsage: return L"view";
@@ -108,6 +114,84 @@ namespace
 	std::wstring ElementId(uve::ModelElementKind kind, std::wstring const& qualifiedName)
 	{
 		return KindName(kind) + L":" + qualifiedName;
+	}
+
+	std::wstring NewGuid()
+	{
+		GUID guid{};
+		if (FAILED(CoCreateGuid(&guid))) throw std::runtime_error("Could not create a unique ID.");
+		wchar_t text[39]{};
+		if (StringFromGUID2(guid, text, static_cast<int>(std::size(text))) != 39)
+			throw std::runtime_error("Could not format a unique ID.");
+		std::wstring result(text + 1, 36);
+		std::transform(result.begin(), result.end(), result.begin(), towlower);
+		return result;
+	}
+
+	std::wstring const& IdentityDefinition()
+	{
+		static std::wstring const definition = L"metadata def UveElementIdentity { attribute uniqueID : String; }\n";
+		return definition;
+	}
+
+	bool EnsureIdentityDefinition(std::wstring& source)
+	{
+		auto const tokens = Tokenize(source);
+		auto const found = std::find_if(tokens.begin(), tokens.end(), [](Token const& token) { return token.text == L"UveElementIdentity"; });
+		if (found != tokens.end())
+		{
+			if (source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0) return false;
+			for (auto token = found + 1; token != tokens.end(); ++token)
+				if (token->text == L"UveElementIdentity" && (token == tokens.begin() || (token - 1)->text != L"@"))
+					return false;
+			return true;
+		}
+		source.insert(0, IdentityDefinition());
+		return true;
+	}
+
+	std::wstring UniqueIdAttribute(std::wstring const& source, std::vector<std::wstring>& allocated)
+	{
+		std::wstring id;
+		do
+		{
+			id = NewGuid();
+		} while (std::find(allocated.begin(), allocated.end(), id) != allocated.end() ||
+			std::search(source.begin(), source.end(), id.begin(), id.end(),
+				[](wchar_t a, wchar_t b) { return towlower(a) == towlower(b); }) != source.end());
+		allocated.push_back(id);
+		return L"@UveElementIdentity { uniqueID = \"" + id + L"\"; }";
+	}
+
+	bool IsGuid(std::wstring const& value)
+	{
+		if (value.size() != 36) return false;
+		for (std::size_t i = 0; i < value.size(); ++i)
+		{
+			if (i == 8 || i == 13 || i == 18 || i == 23)
+			{
+				if (value[i] != L'-') return false;
+			}
+			else if (!iswxdigit(value[i]) || value[i] > 127) return false;
+		}
+		return true;
+	}
+
+	bool HasUniqueId(uve::ModelElementKind kind)
+	{
+		switch (kind)
+		{
+		case uve::ModelElementKind::Package:
+		case uve::ModelElementKind::PartDefinition:
+		case uve::ModelElementKind::PartUsage:
+		case uve::ModelElementKind::ActionDefinition:
+		case uve::ModelElementKind::ActionUsage:
+		case uve::ModelElementKind::PortDefinition:
+		case uve::ModelElementKind::PortUsage:
+		case uve::ModelElementKind::InterfaceDefinition:
+		case uve::ModelElementKind::InterfaceUsage: return true;
+		default: return false;
+		}
 	}
 
 	std::wstring const& ViewpointLibrary()
@@ -128,8 +212,19 @@ namespace
 
 	bool IsBuiltinLibrary(std::wstring const& source, uve::ModelElement const& element)
 	{
-		return element.kind == uve::ModelElementKind::Package && element.name == L"UveViewpoints" &&
-			element.sourceNameStart >= 8 && source.compare(element.sourceNameStart - 8, ViewpointLibrary().size(), ViewpointLibrary()) == 0;
+		if (element.kind != uve::ModelElementKind::Package || element.name != L"UveViewpoints" || element.sourceNameStart < 8) return false;
+		auto const start = element.sourceNameStart - 8;
+		if (source.compare(start, ViewpointLibrary().size(), ViewpointLibrary()) == 0) return true;
+		auto const prefix = std::wstring(L"package UveViewpoints {\n        @UveElementIdentity { uniqueID = \"");
+		if (source.compare(start, prefix.size(), prefix) != 0) return false;
+		auto const idStart = start + prefix.size();
+		if (idStart + 36 > source.size() || !IsGuid(source.substr(idStart, 36))) return false;
+		auto const suffixStart = idStart + 36;
+		auto const attributeEnd = std::wstring(L"\"; }\n");
+		if (source.compare(suffixStart, attributeEnd.size(), attributeEnd) != 0) return false;
+		auto const libraryBody = ViewpointLibrary().find(L'\n') + 1;
+		return source.compare(suffixStart + attributeEnd.size(), ViewpointLibrary().size() - libraryBody,
+			ViewpointLibrary(), libraryBody, std::wstring::npos) == 0;
 	}
 
 	bool IsSimpleName(std::wstring const& value)
@@ -161,6 +256,35 @@ namespace
 			start = separator + 2;
 		}
 		return false;
+	}
+
+	std::wstring DefinitionForUsage(std::wstring const& source, std::vector<uve::ModelElement> const& elements, uve::ModelElement const& usage)
+	{
+		if (usage.kind != uve::ModelElementKind::PartUsage && usage.kind != uve::ModelElementKind::ActionUsage) return {};
+		auto const tokens = Tokenize(source);
+		auto token = std::find_if(tokens.begin(), tokens.end(), [&usage](Token const& candidate) { return candidate.begin == usage.sourceNameStart; });
+		if (token == tokens.end() || token + 2 >= tokens.end() || (token + 1)->text != L":") return {};
+		token += 2;
+		if (!IsSimpleName(token->text)) return {};
+		std::wstring type = token->text;
+		while (token + 3 < tokens.end() && (token + 1)->text == L":" && (token + 2)->text == L":")
+		{
+			if (!IsSimpleName((token + 3)->text)) return {};
+			type += L"." + (token + 3)->text;
+			token += 3;
+		}
+		auto context = usage.parentId;
+		auto const expected = usage.kind == uve::ModelElementKind::PartUsage ? uve::ModelElementKind::PartDefinition : uve::ModelElementKind::ActionDefinition;
+		for (;;)
+		{
+			auto const parent = std::find_if(elements.begin(), elements.end(), [&context](uve::ModelElement const& element) { return element.id == context; });
+			auto const qualified = parent == elements.end() ? type : parent->qualifiedName + L"." + type;
+			auto const definition = std::find_if(elements.begin(), elements.end(), [&qualified, expected](uve::ModelElement const& element)
+				{ return element.kind == expected && element.qualifiedName == qualified; });
+			if (definition != elements.end()) return definition->id;
+			if (parent == elements.end()) return {};
+			context = parent->parentId;
+		}
 	}
 
 	std::wstring DecodeUtf8(std::string const& text)
@@ -195,9 +319,9 @@ namespace uve
 			{ ViewpointKind::ActivityRelationships, L"Activity relationships", L"ActivityRelationshipsView",
 				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage }, true, false, true, false },
 			{ ViewpointKind::StaticStructure, L"Static structure", L"StaticStructureView",
-				{ ModelElementKind::PartDefinition, ModelElementKind::PartUsage }, false, true, false, false },
+				{ ModelElementKind::PartDefinition, ModelElementKind::PartUsage, ModelElementKind::PortDefinition, ModelElementKind::PortUsage, ModelElementKind::InterfaceDefinition, ModelElementKind::InterfaceUsage }, false, true, false, false },
 			{ ViewpointKind::Behaviour, L"Behaviour", L"BehaviourView",
-				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage, ModelElementKind::ActionParameter }, true, false, true, true }
+				{ ModelElementKind::ActionDefinition, ModelElementKind::ActionUsage, ModelElementKind::ActionParameter, ModelElementKind::PortDefinition, ModelElementKind::PortUsage, ModelElementKind::InterfaceDefinition, ModelElementKind::InterfaceUsage }, true, false, true, true }
 		};
 		return rules;
 	}
@@ -218,7 +342,8 @@ namespace uve
 	void SysMLModel::NewModel()
 	{
 		m_path.clear();
-		m_source = L"package UveSysML2 {\n}\n";
+		std::vector<std::wstring> allocated;
+		m_source = IdentityDefinition() + L"package UveSysML2 {\n    " + UniqueIdAttribute(L"", allocated) + L"\n}\n";
 		Parse();
 	}
 
@@ -252,10 +377,23 @@ namespace uve
 		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
 			name = L"View_" + std::to_wstring(n);
 		auto const previous = m_source;
+		auto identityCheck = m_source;
+		if (!hasLibrary && !EnsureIdentityDefinition(identityCheck))
+		{
+			error = L"UveElementIdentity conflicts with the identity metadata definition.";
+			return false;
+		}
 		std::wstring text;
-		if (!hasLibrary) text += ViewpointLibrary();
+		std::vector<std::wstring> allocated;
+		if (!hasLibrary)
+		{
+			text += ViewpointLibrary();
+			text.insert(text.find(L'\n') + 1, L"        " + UniqueIdAttribute(m_source, allocated) + L"\n");
+		}
 		text += L"    view " + name + L" : UveViewpoints::" + rule.viewDefinition + L";\n";
 		InsertIntoPackage(text);
+		if (!hasLibrary && m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
+			m_source.insert(0, IdentityDefinition());
 		Parse();
 		auto const created = std::find_if(m_views.begin(), m_views.end(), [&name, viewpoint](ModelView const& view)
 			{ return view.name == name && view.viewpoint == viewpoint; });
@@ -272,6 +410,12 @@ namespace uve
 
 	bool SysMLModel::AddPackage(std::wstring const& parentId, std::wstring& error)
 	{
+		auto identityCheck = m_source;
+		if (!EnsureIdentityDefinition(identityCheck))
+		{
+			error = L"UveElementIdentity conflicts with the identity metadata definition.";
+			return false;
+		}
 		auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& element)
 		{
 			return element.id == parentId && element.kind == ModelElementKind::Package;
@@ -300,9 +444,10 @@ namespace uve
 		{
 			newName = L"Package_" + std::to_wstring(n);
 		}
+		std::vector<std::wstring> allocated;
 		if (body->text == L";")
 		{
-			m_source.replace(body->begin, body->end - body->begin, L" {\n    package " + newName + L";\n}");
+			m_source.replace(body->begin, body->end - body->begin, L" {\n    package " + newName + L" { " + UniqueIdAttribute(m_source, allocated) + L" }\n}");
 		}
 		else if (body->text == L"{")
 		{
@@ -318,13 +463,15 @@ namespace uve
 				error = L"The selected package has an unclosed body.";
 				return false;
 			}
-			m_source.insert(close->begin, L"\n    package " + newName + L";\n");
+			m_source.insert(close->begin, L"\n    package " + newName + L" { " + UniqueIdAttribute(m_source, allocated) + L" }\n");
 		}
 		else
 		{
 			error = L"This package declaration is not supported for editing.";
 			return false;
 		}
+		if (m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
+			m_source.insert(0, IdentityDefinition());
 		Parse();
 		return true;
 	}
@@ -344,14 +491,388 @@ namespace uve
 		{
 			parameterName = L"input_" + std::to_wstring(index);
 		}
-		std::size_t insertAt = action->sourceNameEnd;
-		if (action->kind == ModelElementKind::ActionDefinition)
-		{
-			auto const brace = m_source.find(L'{', insertAt);
-			if (brace != std::wstring::npos) insertAt = brace + 1;
-		}
-		m_source.insert(insertAt, std::wstring(L"\n        in item ") + parameterName + L";");
+		auto const tokens = Tokenize(m_source);
+		auto token = std::find_if(tokens.begin(), tokens.end(), [&action](Token const& candidate) { return candidate.begin == action->sourceNameStart; });
+		if (token == tokens.end()) return false;
+		++token;
+		while (token != tokens.end() && token->text != L"{" && token->text != L";" && token->text != L"}") ++token;
+		if (token == tokens.end() || token->text == L"}") return false;
+		auto const parameter = std::wstring(L"\n        in item ") + parameterName + L";";
+		if (token->text == L";") m_source.replace(token->begin, token->end - token->begin, L" {" + parameter + L"\n    }");
+		else m_source.insert(token->end, parameter);
 		Parse();
+		return true;
+	}
+
+	bool SysMLModel::InsertOwnedElement(std::wstring const& ownerId, ModelElementKind kind, std::wstring const& declaration, std::wstring const& name, std::wstring& error)
+	{
+		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element)
+		{
+			return element.id == ownerId && (element.kind == ModelElementKind::Package || element.kind == ModelElementKind::PartDefinition || element.kind == ModelElementKind::ActionDefinition);
+		});
+		if (owner == m_elements.end())
+		{
+			error = L"Select a package, part definition or action definition.";
+			return false;
+		}
+		if (IsBuiltinLibrary(m_source, *owner))
+		{
+			error = L"The built-in viewpoint library cannot be edited.";
+			return false;
+		}
+		auto identityCheck = m_source;
+		if (!EnsureIdentityDefinition(identityCheck))
+		{
+			error = L"UveElementIdentity conflicts with the identity metadata definition.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		auto body = std::find_if(tokens.begin(), tokens.end(), [&owner](Token const& token) { return token.begin == owner->sourceNameStart; });
+		if (body == tokens.end())
+		{
+			error = L"Could not locate the selected definition.";
+			return false;
+		}
+		++body;
+		while (body != tokens.end() && body->text != L"{" && body->text != L";" && body->text != L"}") ++body;
+		if (body == tokens.end() || body->text == L"}")
+		{
+			error = L"The selected definition has an unsupported or incomplete body.";
+			return false;
+		}
+		auto close = body;
+		if (body->text == L"{")
+		{
+			std::size_t depth{};
+			for (; close != tokens.end(); ++close)
+			{
+				if (close->text == L"{") ++depth;
+				else if (close->text == L"}" && --depth == 0) break;
+			}
+			if (close == tokens.end())
+			{
+				error = L"The selected definition has an unclosed body.";
+				return false;
+			}
+		}
+		auto const previous = m_source;
+		std::vector<std::wstring> allocated;
+		auto const child = L"\n    " + declaration + L" { " + UniqueIdAttribute(m_source, allocated) + L" }\n";
+		if (body->text == L";") m_source.replace(body->begin, body->end - body->begin, L" {" + child + L"}");
+		else m_source.insert(close->begin, child);
+		if (m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
+			m_source.insert(0, IdentityDefinition());
+		Parse();
+		if (std::none_of(m_elements.begin(), m_elements.end(), [&ownerId, kind, &name](ModelElement const& element)
+			{ return element.parentId == ownerId && element.kind == kind && element.name == name; }))
+		{
+			m_source = previous;
+			Parse();
+			error = L"The new element could not be parsed; the model was not changed.";
+			return false;
+		}
+		return true;
+	}
+
+	bool SysMLModel::InstantiateDefinition(std::wstring const& definitionId, std::wstring& createdId, std::wstring& error)
+	{
+		createdId.clear();
+		auto const definition = std::find_if(m_elements.begin(), m_elements.end(), [&definitionId](ModelElement const& element) { return element.id == definitionId; });
+		if (definition == m_elements.end() || (definition->kind != ModelElementKind::PartDefinition && definition->kind != ModelElementKind::ActionDefinition))
+		{
+			error = L"Only part and action definitions can be instantiated in a view.";
+			return false;
+		}
+		auto const kind = definition->kind == ModelElementKind::PartDefinition ? ModelElementKind::PartUsage : ModelElementKind::ActionUsage;
+		auto const keyword = kind == ModelElementKind::PartUsage ? L"part " : L"action ";
+		auto const ownerId = definition->parentId;
+		auto const definitionName = definition->name;
+		auto const tokens = Tokenize(m_source);
+		std::wstring name = definitionName + L"_1";
+		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
+			name = definitionName + L"_" + std::to_wstring(n);
+		if (!InsertOwnedElement(ownerId, kind, keyword + name + L" : " + definitionName, name, error)) return false;
+		auto const created = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId, kind, &name](ModelElement const& element)
+			{ return element.parentId == ownerId && element.kind == kind && element.name == name; });
+		createdId = created->id;
+		return true;
+	}
+
+	bool SysMLModel::CreatePort(std::wstring const& ownerId, std::wstring& error)
+	{
+		auto const target = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element) { return element.id == ownerId; });
+		if (target == m_elements.end())
+		{
+			error = L"Select a part or action definition or a typed usage.";
+			return false;
+		}
+		auto actualOwnerId = ownerId;
+		if (target->kind == ModelElementKind::PartUsage || target->kind == ModelElementKind::ActionUsage)
+		{
+			actualOwnerId = DefinitionForUsage(m_source, m_elements, *target);
+			if (actualOwnerId.empty())
+			{
+				error = L"The usage definition could not be resolved in the open file.";
+				return false;
+			}
+		}
+		auto const resolvedOwner = std::find_if(m_elements.begin(), m_elements.end(), [&actualOwnerId](ModelElement const& element) { return element.id == actualOwnerId; });
+		if (resolvedOwner == m_elements.end() || (resolvedOwner->kind != ModelElementKind::PartDefinition && resolvedOwner->kind != ModelElementKind::ActionDefinition))
+		{
+			error = L"Ports must be owned by a part or action definition.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		std::wstring name = L"port_1";
+		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
+			name = L"port_" + std::to_wstring(n);
+		return InsertOwnedElement(actualOwnerId, ModelElementKind::PortUsage, L"port " + name, name, error);
+	}
+
+	bool SysMLModel::InstantiatePortDefinition(std::wstring const& definitionId, std::wstring const& ownerId, std::wstring& createdId, std::wstring& error)
+	{
+		createdId.clear();
+		auto const definition = std::find_if(m_elements.begin(), m_elements.end(), [&definitionId](ModelElement const& element) { return element.id == definitionId && element.kind == ModelElementKind::PortDefinition; });
+		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element) { return element.id == ownerId; });
+		if (definition == m_elements.end() || owner == m_elements.end())
+		{
+			error = L"Drop the port definition onto a part or action.";
+			return false;
+		}
+		auto actualOwnerId = ownerId;
+		if (owner->kind == ModelElementKind::PartUsage || owner->kind == ModelElementKind::ActionUsage)
+			actualOwnerId = DefinitionForUsage(m_source, m_elements, *owner);
+		auto const actualOwner = std::find_if(m_elements.begin(), m_elements.end(), [&actualOwnerId](ModelElement const& element) { return element.id == actualOwnerId; });
+		if (actualOwner == m_elements.end() || (actualOwner->kind != ModelElementKind::PartDefinition && actualOwner->kind != ModelElementKind::ActionDefinition))
+		{
+			error = L"The destination must be a part or action with a resolvable local definition.";
+			return false;
+		}
+		auto context = actualOwner;
+		while (context != m_elements.end() && context->id != definition->parentId)
+		{
+			if (std::any_of(m_elements.begin(), m_elements.end(), [&context, &definition](ModelElement const& element)
+				{ return element.parentId == context->id && element.name == definition->name; }))
+			{
+				error = L"The port definition name is shadowed in the destination.";
+				return false;
+			}
+			auto const parentId = context->parentId;
+			context = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& element) { return element.id == parentId; });
+		}
+		if (context == m_elements.end())
+		{
+			error = L"The port definition must be visible in the destination's enclosing namespace.";
+			return false;
+		}
+		auto const definitionName = definition->name;
+		auto const tokens = Tokenize(m_source);
+		std::wstring name = definitionName + L"_1";
+		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
+			name = definitionName + L"_" + std::to_wstring(n);
+		if (!InsertOwnedElement(actualOwnerId, ModelElementKind::PortUsage, L"port " + name + L" : " + definitionName, name, error)) return false;
+		auto const created = std::find_if(m_elements.begin(), m_elements.end(), [&actualOwnerId, &name](ModelElement const& element)
+			{ return element.parentId == actualOwnerId && element.kind == ModelElementKind::PortUsage && element.name == name; });
+		createdId = created->id;
+		return true;
+	}
+
+	bool SysMLModel::AddInterface(std::wstring const& fromId, std::wstring const& toId, std::wstring& error)
+	{
+		auto find = [this](std::wstring const& id) -> ModelElement const*
+		{
+			auto const it = std::find_if(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; });
+			return it == m_elements.end() ? nullptr : &*it;
+		};
+		auto const from = find(fromId);
+		auto const to = find(toId);
+		if (!from || !to || from == to || from->kind != ModelElementKind::PortUsage || to->kind != ModelElementKind::PortUsage)
+		{
+			error = L"Connect two different port usages.";
+			return false;
+		}
+		auto paths = [&find](ModelElement const* port)
+		{
+			std::vector<std::pair<std::wstring, std::wstring>> result;
+			auto path = port->name;
+			auto current = find(port->parentId);
+			while (current)
+			{
+				if (current->kind == ModelElementKind::PartDefinition || current->kind == ModelElementKind::ActionDefinition)
+				{
+					result.emplace_back(current->id, path);
+					break;
+				}
+				if (current->kind != ModelElementKind::PartUsage && current->kind != ModelElementKind::ActionUsage) break;
+				path = current->name + L"." + path;
+				current = find(current->parentId);
+			}
+			return result;
+		};
+		auto const fromPaths = paths(from);
+		auto const toPaths = paths(to);
+		if (fromPaths.empty() || toPaths.empty() || fromPaths.front().first != toPaths.front().first)
+		{
+			error = L"Ports must belong to the same part or action definition, directly or through owned usages.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		std::wstring name = L"interface_1";
+		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
+			name = L"interface_" + std::to_wstring(n);
+		auto const previous = m_source;
+		if (!InsertOwnedElement(fromPaths.front().first, ModelElementKind::InterfaceUsage,
+			L"interface " + name + L" connect " + fromPaths.front().second + L" to " + toPaths.front().second, name, error)) return false;
+		auto const created = std::find_if(m_elements.begin(), m_elements.end(), [&fromPaths, &name](ModelElement const& element)
+			{ return element.parentId == fromPaths.front().first && element.kind == ModelElementKind::InterfaceUsage && element.name == name; });
+		if (created == m_elements.end() || std::none_of(m_interfaces.begin(), m_interfaces.end(), [&created, &fromId, &toId](ModelInterface const& connection)
+			{ return connection.id == created->id && connection.fromId == fromId && connection.toId == toId; }))
+		{
+			m_source = previous;
+			Parse();
+			error = L"The interface endpoints could not be resolved; the model was not changed.";
+			return false;
+		}
+		return true;
+	}
+
+	bool SysMLModel::MoveElement(std::wstring const& elementId, std::wstring const& ownerId, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error)
+	{
+		idChanges.clear();
+		auto const element = std::find_if(m_elements.begin(), m_elements.end(), [&elementId](ModelElement const& item) { return item.id == elementId; });
+		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& item) { return item.id == ownerId; });
+		if (element == m_elements.end() || owner == m_elements.end() || element->id == owner->id ||
+			(owner->kind != ModelElementKind::Package && owner->kind != ModelElementKind::PartDefinition && owner->kind != ModelElementKind::ActionDefinition))
+		{
+			error = L"Drop onto a different package, part definition, or action definition.";
+			return false;
+		}
+		if (element->parentId == ownerId)
+		{
+			error = L"The element already belongs to that owner.";
+			return false;
+		}
+		if (element->inherited)
+		{
+			error = L"An inherited port must be moved in its declaring definition.";
+			return false;
+		}
+		if ((element->kind == ModelElementKind::Package && owner->kind != ModelElementKind::Package) ||
+			(element->kind != ModelElementKind::Package && element->kind != ModelElementKind::PartDefinition &&
+			 element->kind != ModelElementKind::PartUsage && element->kind != ModelElementKind::ActionDefinition &&
+			 element->kind != ModelElementKind::ActionUsage && element->kind != ModelElementKind::PortDefinition &&
+			 element->kind != ModelElementKind::PortUsage))
+		{
+			error = L"Moving this element kind is not supported.";
+			return false;
+		}
+		for (auto current = owner; current != m_elements.end(); )
+		{
+			if (current->id == elementId)
+			{
+				error = L"An element cannot be moved into itself or its descendants.";
+				return false;
+			}
+			auto const parentId = current->parentId;
+			current = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& item) { return item.id == parentId; });
+		}
+		if (std::any_of(m_elements.begin(), m_elements.end(), [&ownerId, &element](ModelElement const& item) { return item.parentId == ownerId && item.name == element->name; }))
+		{
+			error = L"The destination already contains an element with that name.";
+			return false;
+		}
+		if (IsBuiltinLibrary(m_source, *element) || IsBuiltinLibrary(m_source, *owner))
+		{
+			error = L"The built-in viewpoint library cannot be moved or edited.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		auto name = std::find_if(tokens.begin(), tokens.end(), [&element](Token const& token) { return token.begin == element->sourceNameStart; });
+		auto targetName = std::find_if(tokens.begin(), tokens.end(), [&owner](Token const& token) { return token.begin == owner->sourceNameStart; });
+		if (name == tokens.end() || targetName == tokens.end()) { error = L"Could not locate the declarations."; return false; }
+		auto start = name;
+		while (start != tokens.begin() && (start - 1)->text != L";" && (start - 1)->text != L"{" && (start - 1)->text != L"}") --start;
+		auto end = name + 1;
+		while (end != tokens.end() && end->text != L"{" && end->text != L";" && end->text != L"}") ++end;
+		if (end == tokens.end() || end->text == L"}") { error = L"The declaration is incomplete."; return false; }
+		if (end->text == L"{")
+		{
+			std::size_t depth{};
+			for (; end != tokens.end(); ++end)
+			{
+				if (end->text == L"{") ++depth;
+				else if (end->text == L"}" && --depth == 0) break;
+			}
+			if (end == tokens.end()) { error = L"The declaration has an unclosed body."; return false; }
+		}
+		auto targetBody = targetName + 1;
+		while (targetBody != tokens.end() && targetBody->text != L"{" && targetBody->text != L";" && targetBody->text != L"}") ++targetBody;
+		if (targetBody == tokens.end() || targetBody->text == L"}") { error = L"The destination has an incomplete body."; return false; }
+		auto targetClose = targetBody;
+		if (targetBody->text == L"{")
+		{
+			std::size_t depth{};
+			for (; targetClose != tokens.end(); ++targetClose)
+			{
+				if (targetClose->text == L"{") ++depth;
+				else if (targetClose->text == L"}" && --depth == 0) break;
+			}
+			if (targetClose == tokens.end()) { error = L"The destination has an unclosed body."; return false; }
+		}
+		auto const beginOffset = start->begin;
+		auto const endOffset = end->end;
+		auto const precedingEnd = start == tokens.begin() ? 0 : (start - 1)->end;
+		auto const leading = m_source.substr(precedingEnd, beginOffset - precedingEnd);
+		if (leading.find(L"//") != std::wstring::npos || leading.find(L"/*") != std::wstring::npos)
+		{
+			error = L"Moving an element with preceding comments is not supported.";
+			return false;
+		}
+		auto const previousElements = m_elements;
+		auto const oldQualified = element->qualifiedName;
+		auto const newQualified = owner->qualifiedName + L"." + element->name;
+		if (std::any_of(tokens.begin(), tokens.end(), [beginOffset, endOffset](Token const& token)
+			{ return token.begin >= beginOffset && token.begin < endOffset &&
+				(token.text == L":" || token.text == L"import" || token.text == L"connect" || token.text == L"from" || token.text == L"then"); }))
+		{
+			error = L"Moving declarations with references is not supported because their meaning could change.";
+			return false;
+		}
+		for (auto const& item : previousElements)
+		{
+			if (item.qualifiedName != oldQualified && item.qualifiedName.find(oldQualified + L".") != 0) continue;
+			if (std::any_of(tokens.begin(), tokens.end(), [&item, beginOffset, endOffset](Token const& token)
+				{ return token.text == item.name && (token.begin < beginOffset || token.begin >= endOffset); }))
+			{
+				error = L"An element being moved is referenced elsewhere; update references manually before moving.";
+				return false;
+			}
+		}
+		auto const previous = m_source;
+		auto const declaration = m_source.substr(beginOffset, endOffset - beginOffset);
+		auto insertAt = targetClose->begin;
+		bool const targetSemicolon = targetBody->text == L";";
+		m_source.erase(beginOffset, endOffset - beginOffset);
+		if (insertAt > beginOffset) insertAt -= endOffset - beginOffset;
+		if (targetSemicolon) m_source.replace(insertAt, 1, L" {\n    " + declaration + L"\n}");
+		else m_source.insert(insertAt, L"\n    " + declaration + L"\n");
+		Parse();
+		for (auto const& item : previousElements)
+		{
+			if (item.qualifiedName != oldQualified && item.qualifiedName.find(oldQualified + L".") != 0) continue;
+			auto const updatedName = newQualified + item.qualifiedName.substr(oldQualified.size());
+			auto const updated = std::find_if(m_elements.begin(), m_elements.end(), [&item, &updatedName](ModelElement const& candidate)
+				{ return candidate.kind == item.kind && candidate.qualifiedName == updatedName; });
+			if (updated == m_elements.end())
+			{
+				m_source = previous;
+				Parse();
+				idChanges.clear();
+				error = L"The moved element could not be parsed; the model was not changed.";
+				return false;
+			}
+			idChanges.emplace_back(item.id, updated->id);
+		}
 		return true;
 	}
 
@@ -418,15 +939,24 @@ namespace uve
 
 	bool SysMLModel::AddPart()
 	{
+		auto identityCheck = m_source;
+		if (!EnsureIdentityDefinition(identityCheck)) return false;
 		auto const typeName = UniqueName(L"Component", ModelElementKind::PartDefinition);
 		auto const usageName = UniqueName(L"part", ModelElementKind::PartUsage);
-		InsertIntoPackage(L"part def " + typeName + L";\n    part " + usageName + L" : " + typeName + L";\n");
+		std::vector<std::wstring> allocated;
+		auto const definitionId = UniqueIdAttribute(m_source, allocated);
+		auto const usageId = UniqueIdAttribute(m_source, allocated);
+		InsertIntoPackage(L"part def " + typeName + L" { " + definitionId + L" }\n    part " + usageName + L" : " + typeName + L" { " + usageId + L" }\n");
+		if (m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
+			m_source.insert(0, IdentityDefinition());
 		Parse();
 		return true;
 	}
 
 	bool SysMLModel::AddActionFlow()
 	{
+		auto identityCheck = m_source;
+		if (!EnsureIdentityDefinition(identityCheck)) return false;
 		auto const behaviorName = UniqueName(L"Behavior", ModelElementKind::ActionDefinition);
 		auto const firstName = L"Start";
 		auto const secondName = L"Finish";
@@ -448,8 +978,58 @@ namespace uve
 		};
 		auto const firstStep = uniqueStepName(firstName);
 		auto const secondStep = uniqueStepName(secondName);
-		InsertIntoPackage(L"action def " + behaviorName + L" {\n        action " + firstStep + L";\n        action " + secondStep + L";\n        first " + firstStep + L" then " + secondStep + L";\n    }\n");
+		std::vector<std::wstring> allocated;
+		auto const behaviorId = UniqueIdAttribute(m_source, allocated);
+		auto const firstId = UniqueIdAttribute(m_source, allocated);
+		auto const secondId = UniqueIdAttribute(m_source, allocated);
+		InsertIntoPackage(L"action def " + behaviorName + L" {\n        " + behaviorId +
+			L"\n        action " + firstStep + L" { " + firstId + L" }\n        action " + secondStep +
+			L" { " + secondId + L" }\n        first " + firstStep + L" then " + secondStep + L";\n    }\n");
+		if (m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
+			m_source.insert(0, IdentityDefinition());
 		Parse();
+		return true;
+	}
+
+	bool SysMLModel::AddToPackage(std::wstring const& ownerId, bool actionFlow, std::wstring& error)
+	{
+		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element)
+			{ return element.id == ownerId && element.kind == ModelElementKind::Package; });
+		if (owner == m_elements.end() || IsBuiltinLibrary(m_source, *owner))
+		{
+			error = L"Drop onto an editable package.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		auto name = std::find_if(tokens.begin(), tokens.end(), [&owner](Token const& token) { return token.begin == owner->sourceNameStart; });
+		if (name == tokens.end() || name + 1 == tokens.end()) { error = L"Could not locate the package body."; return false; }
+		auto const body = name + 1;
+		auto const previous = m_source;
+		if (body->text == L";")
+		{
+			m_source.replace(body->begin, body->end - body->begin, L" {}");
+			m_packageInsertOffset = body->begin + 2;
+		}
+		else if (body->text == L"{")
+		{
+			std::size_t depth{};
+			auto close = body;
+			for (; close != tokens.end(); ++close)
+			{
+				if (close->text == L"{") ++depth;
+				else if (close->text == L"}" && --depth == 0) break;
+			}
+			if (close == tokens.end()) { error = L"The package has an unclosed body."; return false; }
+			m_packageInsertOffset = close->begin;
+		}
+		else { error = L"This package declaration is not supported for editing."; return false; }
+		if (!(actionFlow ? AddActionFlow() : AddPart()))
+		{
+			m_source = previous;
+			Parse();
+			error = L"UveElementIdentity conflicts with the identity metadata definition.";
+			return false;
+		}
 		return true;
 	}
 
@@ -479,6 +1059,26 @@ namespace uve
 			{
 				error = L"Names must be simple SysML identifiers (letters, digits, or underscores).";
 				return false;
+			}
+			if (element->kind == ModelElementKind::PortUsage || element->kind == ModelElementKind::PartUsage || element->kind == ModelElementKind::ActionUsage)
+			{
+				auto usedByInterface = [this, &element](std::wstring const& id)
+				{
+					auto current = std::find_if(m_elements.begin(), m_elements.end(), [&id](ModelElement const& candidate) { return candidate.id == id; });
+					while (current != m_elements.end())
+					{
+						if (current->id == element->id || (current->inherited && current->sourceNameStart == element->sourceNameStart)) return true;
+						auto const parentId = current->parentId;
+						current = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& candidate) { return candidate.id == parentId; });
+					}
+					return false;
+				};
+				if (std::any_of(m_interfaces.begin(), m_interfaces.end(), [&usedByInterface](ModelInterface const& connection)
+					{ return usedByInterface(connection.fromId) || usedByInterface(connection.toId); }))
+				{
+					error = L"This element is used by an interface; update its references manually before renaming.";
+					return false;
+				}
 			}
 			if (element->kind == ModelElementKind::Package || element->kind == ModelElementKind::ViewUsage)
 			{
@@ -544,9 +1144,16 @@ namespace uve
 			{
 				newNameStart = start;
 			}
-			auto const updated = std::find_if(m_elements.begin(), m_elements.end(), [&previous, newNameStart](ModelElement const& candidate)
+			auto parentId = previous.parentId;
+			if (previous.inherited)
 			{
-				return candidate.kind == previous.kind && candidate.sourceNameStart == newNameStart;
+				auto const parentChange = std::find_if(idChanges.begin(), idChanges.end(), [&parentId](auto const& change) { return change.first == parentId; });
+				if (parentChange != idChanges.end()) parentId = parentChange->second;
+			}
+			auto const updated = std::find_if(m_elements.begin(), m_elements.end(), [&previous, newNameStart, &parentId](ModelElement const& candidate)
+			{
+				return candidate.kind == previous.kind && candidate.sourceNameStart == newNameStart &&
+					candidate.inherited == previous.inherited && (!previous.inherited || candidate.parentId == parentId);
 			});
 			if (updated != m_elements.end() && previous.id != updated->id)
 			{
@@ -562,6 +1169,7 @@ namespace uve
 	std::vector<ModelImport> const& SysMLModel::Imports() const noexcept { return m_imports; }
 	std::vector<ModelView> const& SysMLModel::Views() const noexcept { return m_views; }
 	std::vector<ModelFlow> const& SysMLModel::Flows() const noexcept { return m_flows; }
+	std::vector<ModelInterface> const& SysMLModel::Interfaces() const noexcept { return m_interfaces; }
 	std::vector<std::wstring> const& SysMLModel::Diagnostics() const noexcept { return m_diagnostics; }
 
 	std::wstring SysMLModel::UniqueName(std::wstring const& prefix, ModelElementKind kind) const
@@ -582,7 +1190,8 @@ namespace uve
 		if (m_packageInsertOffset == std::wstring::npos)
 		{
 			if (!m_source.empty() && m_source.back() != L'\n') m_source += L"\n";
-			m_source += L"\npackage UveSysML2 {\n    " + text + L"}\n";
+			std::vector<std::wstring> allocated;
+			m_source += L"\npackage UveSysML2 {\n    " + UniqueIdAttribute(m_source + text, allocated) + L"\n    " + text + L"}\n";
 			return;
 		}
 		auto insertion = text;
@@ -597,6 +1206,7 @@ namespace uve
 		m_imports.clear();
 		m_views.clear();
 		m_flows.clear();
+		m_interfaces.clear();
 		m_diagnostics.clear();
 		m_packageInsertOffset = std::wstring::npos;
 		m_rootPackageId.clear();
@@ -624,6 +1234,7 @@ namespace uve
 
 		std::vector<Scope> packages;
 		std::vector<Scope> actions;
+		std::vector<Scope> elementScopes;
 		for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
 		{
 			if (tokens[i].text == L"package" && m_source[tokens[i].begin] != L'\'')
@@ -665,28 +1276,6 @@ namespace uve
 					m_elements.push_back({ id, name, qualifiedName, parentId, ModelElementKind::Package, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 					m_elements.back().visibility = VisibilityBefore(tokens, i);
 				}
-			}
-			if (tokens[i].text == L"action" && tokens[i + 1].text == L"def" && i + 2 < tokens.size())
-			{
-				auto const name = tokens[i + 2].text;
-				auto package = packages.end();
-				for (auto scope = packages.begin(); scope != packages.end(); ++scope)
-				{
-					if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
-						(package == packages.end() || scope->open > package->open))
-					{
-						package = scope;
-					}
-				}
-				auto const parentId = package == packages.end() ? std::wstring{} : package->id;
-				auto const qualifiedName = package == packages.end() ? name : package->qualifiedName + L"." + name;
-				auto const id = ElementId(ModelElementKind::ActionDefinition, qualifiedName);
-				if (i + 3 < tokens.size() && tokens[i + 3].text == L"{" && matching[i + 3] != unmatched)
-				{
-					actions.push_back({ tokens[i + 3].begin, tokens[matching[i + 3]].begin, name, id, qualifiedName });
-				}
-				m_elements.push_back({ id, name, qualifiedName, parentId, ModelElementKind::ActionDefinition, tokens[i + 2].begin, tokens[i + 2].end, {} });
-				m_elements.back().visibility = VisibilityBefore(tokens, i);
 			}
 			if ((tokens[i].text == L"view" || tokens[i].text == L"viewpoint") && m_source[tokens[i].begin] != L'\'')
 			{
@@ -748,37 +1337,23 @@ namespace uve
 			m_elements.back().visibility = VisibilityBefore(tokens, i);
 		}
 
-		for (std::size_t i = 0; i + 2 < tokens.size(); ++i)
-		{
-			if (tokens[i].text != L"action" || tokens[i + 1].text == L"def") continue;
-			auto const nameIndex = i + 1;
-			std::size_t openIndex = nameIndex + 1;
-			while (openIndex < tokens.size() && tokens[openIndex].text != L"{" && tokens[openIndex].text != L";") ++openIndex;
-			if (openIndex >= tokens.size() || tokens[openIndex].text != L"{" || matching[openIndex] == unmatched) continue;
-			auto parent = actions.end();
-			for (auto scope = actions.begin(); scope != actions.end(); ++scope)
-				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
-					(parent == actions.end() || scope->open > parent->open)) parent = scope;
-			if (parent == actions.end()) continue;
-			auto const qualifiedName = parent->qualifiedName + L"." + tokens[nameIndex].text;
-			actions.push_back({ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, ElementId(ModelElementKind::ActionUsage, qualifiedName), qualifiedName });
-		}
-
 		for (std::size_t i = 0; i < tokens.size(); ++i)
 		{
-			if (tokens[i].text != L"part" && tokens[i].text != L"action") continue;
+			if (m_source[tokens[i].begin] == L'\'' || (tokens[i].text != L"part" && tokens[i].text != L"action" &&
+				tokens[i].text != L"port" && tokens[i].text != L"interface")) continue;
+			if (i > 0 && (tokens[i - 1].text == L"." || tokens[i - 1].text == L":")) continue;
 			auto const isPart = tokens[i].text == L"part";
+			auto const isAction = tokens[i].text == L"action";
+			auto const isPort = tokens[i].text == L"port";
 			auto const isDefinition = i + 1 < tokens.size() && tokens[i + 1].text == L"def";
-			if (!isPart && isDefinition) continue;
 			auto const nameIndex = i + (isDefinition ? 2 : 1);
-			if (nameIndex >= tokens.size() || tokens[nameIndex].text.empty()) continue;
-			if (tokens[nameIndex].text == L"{" || tokens[nameIndex].text == L";" || tokens[nameIndex].text == L":" || tokens[nameIndex].text == L"=" ) continue;
+			if (nameIndex >= tokens.size() || !IsSimpleName(tokens[nameIndex].text)) continue;
 
 			auto const position = tokens[i].begin;
-			auto actionParent = actions.end();
-			for (auto scope = actions.begin(); scope != actions.end(); ++scope)
+			auto elementParent = elementScopes.end();
+			for (auto scope = elementScopes.begin(); scope != elementScopes.end(); ++scope)
 			{
-				if (scope->open < position && position < scope->close && (actionParent == actions.end() || scope->open > actionParent->open)) actionParent = scope;
+				if (scope->open < position && position < scope->close && (elementParent == elementScopes.end() || scope->open > elementParent->open)) elementParent = scope;
 			}
 			auto package = packages.end();
 			for (auto scope = packages.begin(); scope != packages.end(); ++scope)
@@ -787,11 +1362,10 @@ namespace uve
 			}
 			std::wstring parentId;
 			std::wstring qualifiedName;
-			if (actionParent != actions.end())
+			if (elementParent != elementScopes.end() && (package == packages.end() || elementParent->open > package->open))
 			{
-				parentId = actionParent->id;
-				auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&parentId](ModelElement const& element) { return element.id == parentId; });
-				qualifiedName = (parent == m_elements.end() ? actionParent->name : parent->qualifiedName) + L"." + tokens[nameIndex].text;
+				parentId = elementParent->id;
+				qualifiedName = elementParent->qualifiedName + L"." + tokens[nameIndex].text;
 			}
 			else if (package != packages.end())
 			{
@@ -804,15 +1378,26 @@ namespace uve
 			}
 			auto const kind = isPart
 				? (isDefinition ? ModelElementKind::PartDefinition : ModelElementKind::PartUsage)
-				: ModelElementKind::ActionUsage;
+				: isAction ? (isDefinition ? ModelElementKind::ActionDefinition : ModelElementKind::ActionUsage)
+				: isPort ? (isDefinition ? ModelElementKind::PortDefinition : ModelElementKind::PortUsage)
+				: (isDefinition ? ModelElementKind::InterfaceDefinition : ModelElementKind::InterfaceUsage);
 			auto const id = ElementId(kind, qualifiedName);
 			if (std::none_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
 			{
 				m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind, tokens[nameIndex].begin, tokens[nameIndex].end, {} });
 				m_elements.back().visibility = VisibilityBefore(tokens, i);
+				auto openIndex = nameIndex + 1;
+				while (openIndex < tokens.size() && tokens[openIndex].text != L"{" && tokens[openIndex].text != L";" && tokens[openIndex].text != L"}") ++openIndex;
+				if (openIndex < tokens.size() && tokens[openIndex].text == L"{" && matching[openIndex] != unmatched)
+				{
+					Scope scope{ tokens[openIndex].begin, tokens[matching[openIndex]].begin, tokens[nameIndex].text, id, qualifiedName };
+					elementScopes.push_back(scope);
+					if (isAction) actions.push_back(std::move(scope));
+				}
 			}
 		}
 
+		std::unordered_map<std::wstring, std::wstring> uniqueIds;
 		for (auto& element : m_elements)
 		{
 			auto const nameToken = std::find_if(tokens.begin(), tokens.end(), [&element](Token const& token) { return token.begin == element.sourceNameStart; });
@@ -823,6 +1408,72 @@ namespace uve
 			element.properties.push_back({ L"metaclass", L"SysMLv2 Type", KindName(element.kind), ModelPropertyType::ReadOnly, false, 0, 0 });
 			element.properties.push_back({ L"qualifiedName", L"Qualified Name", element.qualifiedName, ModelPropertyType::ReadOnly, false, 0, 0 });
 			element.properties.push_back({ L"visibility", L"Visibility", element.visibility, ModelPropertyType::ReadOnly, false, 0, 0 });
+			if (HasUniqueId(element.kind))
+			{
+				std::wstring value;
+				std::size_t count{};
+				bool malformed = false;
+				auto body = nameIndex + 1;
+				while (body < tokens.size() && tokens[body].text != L"{" && tokens[body].text != L";" && tokens[body].text != L"}") ++body;
+				if (body < tokens.size() && tokens[body].text == L"{" && matching[body] != unmatched)
+				{
+					auto const end = matching[body];
+					for (auto index = body + 1; index < end; ++index)
+					{
+						if (tokens[index].text == L"{" && matching[index] != unmatched)
+						{
+							index = matching[index];
+							continue;
+						}
+						if (tokens[index].text != L"@" || index + 1 >= end || tokens[index + 1].text != L"UveElementIdentity") continue;
+						++count;
+						if (index + 2 >= end || tokens[index + 2].text != L"{" || matching[index + 2] == unmatched)
+						{
+							malformed = true;
+							continue;
+						}
+						auto const close = matching[index + 2];
+						auto const start = index + 3;
+						if (close != start + 3 || tokens[start].text != L"uniqueID" ||
+							tokens[start + 1].text != L"=" || tokens[start + 2].text != L";")
+						{
+							malformed = true;
+						}
+						else
+						{
+							auto const begin = tokens[start + 1].end;
+							auto const finish = tokens[start + 2].begin;
+							auto raw = m_source.substr(begin, finish - begin);
+							auto const first = raw.find_first_not_of(L" \t\r\n");
+							auto const last = raw.find_last_not_of(L" \t\r\n");
+							if (first == std::wstring::npos || last - first != 37 || raw[first] != L'"' || raw[last] != L'"')
+								malformed = true;
+							else
+								value = raw.substr(first + 1, 36);
+						}
+						index = close;
+					}
+				}
+				if (count == 0)
+				{
+					value = L"(missing)";
+					m_diagnostics.push_back(L"Missing uniqueID metadata: " + element.qualifiedName);
+				}
+				else if (count != 1 || malformed || !IsGuid(value))
+				{
+					value = L"(invalid)";
+					m_diagnostics.push_back(L"Invalid or repeated uniqueID metadata: " + element.qualifiedName);
+				}
+				else
+				{
+					auto normalized = value;
+					std::transform(normalized.begin(), normalized.end(), normalized.begin(), towlower);
+					auto const inserted = uniqueIds.emplace(normalized, element.qualifiedName);
+					if (!inserted.second)
+						m_diagnostics.push_back(L"Duplicate uniqueID: " + inserted.first->second + L" and " + element.qualifiedName);
+				}
+				element.properties.push_back({ L"uniqueID", L"uniqueID", value, ModelPropertyType::ReadOnly, false, 0, 0 });
+			}
 			if (!element.parentId.empty())
 			{
 				auto const parent = std::find_if(m_elements.begin(), m_elements.end(), [&element](ModelElement const& candidate) { return candidate.id == element.parentId; });
@@ -861,6 +1512,80 @@ namespace uve
 			}
 		}
 
+		std::vector<ModelElement> inheritedPorts;
+		for (auto const& usage : m_elements)
+		{
+			auto const definitionId = DefinitionForUsage(m_source, m_elements, usage);
+			if (definitionId.empty()) continue;
+			for (auto const& port : m_elements)
+			{
+				if (port.parentId != definitionId || port.kind != ModelElementKind::PortUsage) continue;
+				if (std::any_of(m_elements.begin(), m_elements.end(), [&usage, &port](ModelElement const& element)
+					{ return element.parentId == usage.id && element.name == port.name; })) continue;
+				auto inherited = port;
+				inherited.parentId = usage.id;
+				inherited.qualifiedName = usage.qualifiedName + L"." + port.name;
+				inherited.id = ElementId(ModelElementKind::PortUsage, inherited.qualifiedName);
+				inherited.inherited = true;
+				for (auto& property : inherited.properties)
+				{
+					property.editable = false;
+					if (property.key == L"name") property.type = ModelPropertyType::ReadOnly;
+					else if (property.key == L"qualifiedName") property.value = inherited.qualifiedName;
+					else if (property.key == L"owner") property.value = usage.qualifiedName;
+				}
+				inherited.properties.push_back({ L"origin", L"Declared In", port.qualifiedName, ModelPropertyType::ReadOnly, false, 0, 0 });
+				inheritedPorts.push_back(std::move(inherited));
+			}
+		}
+		m_elements.insert(m_elements.end(), inheritedPorts.begin(), inheritedPorts.end());
+
+		for (auto const& element : m_elements)
+		{
+			if (element.kind != ModelElementKind::InterfaceUsage) continue;
+			auto const nameToken = std::find_if(tokens.begin(), tokens.end(), [&element](Token const& token) { return token.begin == element.sourceNameStart; });
+			if (nameToken == tokens.end()) continue;
+			auto cursor = static_cast<std::size_t>(std::distance(tokens.begin(), nameToken)) + 1;
+			if (cursor >= tokens.size() || tokens[cursor].text != L"connect") continue;
+			++cursor;
+			auto resolvePath = [&tokens, &cursor, this, &element]() -> std::wstring
+			{
+				auto ownerId = element.parentId;
+				for (;;)
+				{
+					if (cursor >= tokens.size() || !IsSimpleName(tokens[cursor].text)) return {};
+					ModelElement const* found = nullptr;
+					for (auto const& candidate : m_elements)
+					{
+						if (candidate.parentId != ownerId || candidate.name != tokens[cursor].text) continue;
+						if (found) return {};
+						found = &candidate;
+					}
+					if (!found) return {};
+					++cursor;
+					if (cursor >= tokens.size() || tokens[cursor].text != L".")
+						return found->kind == ModelElementKind::PortUsage ? found->id : std::wstring{};
+					if (found->kind != ModelElementKind::PartUsage && found->kind != ModelElementKind::ActionUsage) return {};
+					ownerId = found->id;
+					++cursor;
+				}
+			};
+			auto const fromId = resolvePath();
+			if (fromId.empty() || cursor >= tokens.size() || tokens[cursor].text != L"to")
+			{
+				m_diagnostics.push_back(L"Unresolved interface endpoints: " + element.qualifiedName);
+				continue;
+			}
+			++cursor;
+			auto const toId = resolvePath();
+			if (toId.empty() || fromId == toId || cursor >= tokens.size() || (tokens[cursor].text != L"{" && tokens[cursor].text != L";"))
+			{
+				m_diagnostics.push_back(L"Unresolved interface endpoints: " + element.qualifiedName);
+				continue;
+			}
+			m_interfaces.push_back({ element.id, fromId, toId });
+		}
+
 		for (auto const& scope : actions)
 		{
 			for (auto i = std::find_if(tokens.begin(), tokens.end(), [&scope](Token const& token) { return token.begin == scope.open; }); i != tokens.end();)
@@ -870,6 +1595,11 @@ namespace uve
 				if (closeIndex == unmatched) break;
 				for (std::size_t index = openIndex + 1; index + 1 < closeIndex; ++index)
 				{
+					if (tokens[index].text == L"{" && matching[index] != unmatched)
+					{
+						index = matching[index];
+						continue;
+					}
 					auto direction = tokens[index].text;
 					if (direction != L"in" && direction != L"out" && direction != L"inout") continue;
 					auto nameIndex = index + 1;

@@ -2,7 +2,7 @@
 
 ## Interchange and stable identity
 
-The model's existing IDs are derived from kind and qualified name and change on rename. Before external sharing or editable JSON sheets, add an identity sidecar mapping stable SysML v2 API element IDs to source elements using a structural/source signature. Preserve server-assigned IDs on API import and local GUID IDs for elements not yet assigned remotely. Renames update names/qualified names but not IDs.
+The model's internal IDs are derived from kind and qualified name and change on rename. Newly created packages, parts and actions also have a persistent `uniqueID` GUID in source metadata; this is separate from both internal IDs and SysML v2 API IDs. Before external sharing or editable JSON sheets, design an explicit mapping between source elements and stable API element IDs. Preserve server-assigned IDs on API import and avoid assuming the metadata GUID is an API `@id`.
 
 A properties sheet is an array of SysML v2 API JSON element resources, with each resource carrying its metamodel `@type` and `@id` plus supported standard feature values. It is not a custom JSON envelope. The sheet includes exported element identity and a baseline value set. On import, verify all IDs/types and compare each edited field against the baseline. Apply only supported, unambiguous fields through source-span edits; reject conflicts atomically and preserve unknown fields without interpreting them. API JSON belongs to the SysML v2 API version pinned in `Interoperability-Profile.md`.
 

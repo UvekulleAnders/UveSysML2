@@ -16,10 +16,7 @@ namespace winrt::UveSysML2::implementation
         void OnSaveClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveAsClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
-        void OnAddPackageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
-        void OnAddPartClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
-        void OnAddActionFlowClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
-        void OnAddActionParameterClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAboutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnCreateViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnViewSelectionChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnExplorerSelectionChanged(winrt::Microsoft::UI::Xaml::Controls::TreeView const&, winrt::Microsoft::UI::Xaml::Controls::TreeViewSelectionChangedEventArgs const&);
@@ -30,6 +27,9 @@ namespace winrt::UveSysML2::implementation
     private:
         void RenderModel();
         void RenderProperties();
+        void ConfigureDragSource(winrt::Microsoft::UI::Xaml::UIElement const& source, std::wstring const& kind, std::wstring const& id);
+        void ConfigureDropTarget(winrt::Microsoft::UI::Xaml::UIElement const& target, std::wstring const& id, bool canvas);
+        void HandleDrop(std::wstring const& targetId, bool canvas, winrt::Windows::Foundation::Point const& point);
         void SelectElement(std::wstring const& elementId);
         void ApplyPropertyEdit(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value);
         bool SaveModel(bool saveAs);
@@ -39,6 +39,8 @@ namespace winrt::UveSysML2::implementation
         uve::SysMLModel m_model;
         uve::ViewLayout m_layout;
         Microsoft::UI::Xaml::FrameworkElement m_draggedElement{ nullptr };
+        std::wstring m_dragSourceKind;
+        std::wstring m_dragSourceId;
         std::wstring m_draggedElementId;
         std::wstring m_selectedElementId;
         double m_dragPointerStartX{};
@@ -48,6 +50,7 @@ namespace winrt::UveSysML2::implementation
         bool m_isDragging{};
         bool m_isDirty{};
         bool m_isUpdatingUI{};
+        bool m_resetExplorerExpansion{};
     };
 }
 
