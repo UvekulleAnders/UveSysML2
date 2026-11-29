@@ -1,6 +1,6 @@
 ﻿# SysMLModel Function Reference
 
-`SysMLModel` is the source-backed model layer used by UveSysML2. It stores a SysML text document, parses a supported subset into elements and flows, and edits selected source spans. The parser is intentionally partial: it is not a complete SysML v2 parser or validator.
+`SysMLModel` is the source-backed model layer in the `SysMLCore` static library. It stores a SysML text document, parses a supported subset into elements and flows, and edits selected source spans. The parser is intentionally partial: it is not a complete SysML v2 parser or validator. Windows file access and identity generation are supplied by `SysMLWindowsServices.cpp`. The separate `Viewpoints` library supplies built-in view definitions and policies; `ModelEditCommands` applies those policies outside the parser.
 
 ## Public functions
 
@@ -88,6 +88,8 @@ To extend support:
 Select one of the four viewpoints and choose **Create View**. This inserts the built-in `UveViewpoints` package, containing four `viewpoint def` and corresponding `view def` declarations, into the first root package if not already present. A new named `view` usage references the selected definition. The generated definitions must remain unchanged for the application to recognize them; a conflicting or modified library is reported instead of overwritten.
 
 The centre diagram is empty when **No view** is selected, including for a new model; create or select a recognized view to display its elements. The model explorer remains available. Rules in `BuiltinViewpoints()` determine which existing model elements appear and which toolbox commands are enabled. Static structure and behaviour show ports and interfaces; part relationships shows parts, activity relationships shows actions and flows, and behaviour additionally shows action parameters. Other part relationship edges are not currently parsed or rendered. Flows with missing or excluded endpoints are reported rather than invented.
+
+Each viewpoint also specifies whether dropping a part or action definition onto its diagram creates a model usage or is unavailable. Views do not yet support view-local instances or explicit membership; the current allowed definition drops create actual model usages.
 
 The rule-driven projection is application behavior, not a SysML `expose` or `filter` expression: exported SysML view usages do not encode the automatically displayed membership. The parser does not resolve arbitrary user-defined view definitions, imports, or full SysML viewpoint semantics.
 

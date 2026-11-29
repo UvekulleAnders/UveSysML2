@@ -7,7 +7,7 @@ dependencies. Supply any required framework packages from the release alongside
 the application package. This script does not install certificates or pin a
 version. After installation, check About for the version, build and build date.
 .NOTES
-Reviewed for development package version 1.0.7.0; not restricted to that version.
+Reviewed for development package version 1.0.9.0; not restricted to that version.
 .EXAMPLE
 .\scripts\Install-UveSysML2.ps1 -PackagePath C:\Downloads\UveSysML2.msix
 .EXAMPLE

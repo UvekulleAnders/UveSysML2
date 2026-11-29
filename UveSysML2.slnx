@@ -4,6 +4,8 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="SysMLCore.vcxproj" Id="b0c7ca80-a7f7-4fbc-a449-4e1a43535789" />
+  <Project Path="Viewpoints.vcxproj" Id="0633d2b6-2a31-4a92-a328-a2c4ee717f67" />
   <Project Path="UveSysML2.vcxproj" Id="6e6daf16-0d47-46f6-bd25-3f2135f1edaf">
     <Deploy />
   </Project>

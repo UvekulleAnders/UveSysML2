@@ -142,6 +142,9 @@
   <ItemGroup>
     <ClInclude Include="pch.h" />
     <ClInclude Include="SysMLModel.h" />
+    <ClInclude Include="SysMLPlatform.h" />
+    <ClInclude Include="ViewpointRules.h" />
+    <ClInclude Include="ModelEditCommands.h" />
     <ClInclude Include="ViewLayout.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
@@ -164,9 +167,20 @@
     <ClCompile Include="MainWindow.xaml.cpp">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClCompile>
-    <ClCompile Include="SysMLModel.cpp" />
+    <ClCompile Include="SysMLWindowsServices.cpp" />
+    <ClCompile Include="ModelEditCommands.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="ViewLayout.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="SysMLCore.vcxproj">
+      <Project>{b0c7ca80-a7f7-4fbc-a449-4e1a43535789}</Project>
+    </ProjectReference>
+    <ProjectReference Include="Viewpoints.vcxproj">
+      <Project>{0633d2b6-2a31-4a92-a328-a2c4ee717f67}</Project>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <Midl Include="MainWindow.idl">

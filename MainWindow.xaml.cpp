@@ -1,6 +1,8 @@
 ﻿#include "pch.h"
 #include "MainWindow.xaml.h"
+#include "ModelEditCommands.h"
 #include "UveVersion.h"
+#include "ViewpointRules.h"
 #include <commdlg.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Text.h>
@@ -250,9 +252,6 @@ namespace winrt::UveSysML2::implementation
     {
         auto const kind = m_dragSourceKind;
         auto const sourceId = m_dragSourceId;
-        std::vector<std::wstring> previousIds;
-        if (canvas)
-            for (auto const& element : m_model.Elements()) previousIds.push_back(element.id);
         m_dragSourceKind.clear();
         m_dragSourceId.clear();
         auto destination = targetId;
@@ -274,105 +273,31 @@ namespace winrt::UveSysML2::implementation
         }
         auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
             { return view.id == m_layout.ActiveView(); });
-        auto const rules = active == m_model.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
-        if (canvas && !rules)
+        std::optional<uve::DropKind> dropKind;
+        if (kind == L"tree") dropKind = uve::DropKind::Tree;
+        else if (kind == L"port-link") dropKind = uve::DropKind::PortLink;
+        else if (kind == L"package") dropKind = uve::DropKind::Package;
+        else if (kind == L"part") dropKind = uve::DropKind::Part;
+        else if (kind == L"port-tool") dropKind = uve::DropKind::Port;
+        else if (kind == L"action") dropKind = uve::DropKind::Action;
+        else if (kind == L"parameter") dropKind = uve::DropKind::Parameter;
+        if (!dropKind)
         {
-            SetStatus(L"Create or select a view before dropping onto the diagram.");
+            SetStatus(L"Unknown drag source.");
             return;
         }
-        bool const canConnect = rules && (rules->kind == uve::ViewpointKind::StaticStructure || rules->kind == uve::ViewpointKind::Behaviour);
-        auto find = [this](std::wstring const& id)
+        std::optional<uve::ViewpointKind> viewpoint;
+        if (active != m_model.Views().end()) viewpoint = active->viewpoint;
+        auto const result = uve::ApplyDrop(m_model, { *dropKind, sourceId, destination, canvas, viewpoint });
+        if (!result.success)
         {
-            return std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&id](uve::ModelElement const& element) { return element.id == id; });
-        };
-        auto source = find(sourceId);
-        auto target = find(destination);
-        std::wstring error;
-        std::wstring createdId;
-        bool success = false;
-        if ((kind == L"port-link" || kind == L"tree") && source != m_model.Elements().end() &&
-            source->kind == uve::ModelElementKind::PortUsage && target != m_model.Elements().end() && target->kind == uve::ModelElementKind::PortUsage)
-        {
-            if (!canConnect) error = L"Interfaces can only be created in a Static structure or Behaviour view.";
-            else success = m_model.AddInterface(sourceId, destination, error);
-        }
-        else if (kind == L"tree" && canvas)
-        {
-            if (source == m_model.Elements().end()) error = L"The dragged element no longer exists.";
-            else if (source->kind == uve::ModelElementKind::PortDefinition)
-            {
-                if (!canConnect) error = L"Ports are available in Static structure or Behaviour views.";
-                else success = m_model.InstantiatePortDefinition(sourceId, destination, createdId, error);
-                if (success)
-                {
-                    auto const created = find(createdId);
-                    if (created != m_model.Elements().end())
-                    {
-                        auto const inherited = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&destination, &created](uve::ModelElement const& element)
-                            { return element.parentId == destination && element.name == created->name && element.inherited; });
-                        if (inherited != m_model.Elements().end()) createdId = inherited->id;
-                    }
-                }
-            }
-            else if (rules && ((source->kind == uve::ModelElementKind::PartDefinition && !uve::IncludesElement(*rules, uve::ModelElementKind::PartUsage)) ||
-                (source->kind == uve::ModelElementKind::ActionDefinition && !uve::IncludesElement(*rules, uve::ModelElementKind::ActionUsage))))
-                error = L"This definition cannot be instantiated in the selected view.";
-            else success = m_model.InstantiateDefinition(sourceId, createdId, error);
-        }
-        else if (kind == L"tree" && !canvas)
-        {
-            std::vector<std::pair<std::wstring, std::wstring>> changes;
-            success = m_model.MoveElement(sourceId, destination, changes, error);
-            if (success)
-            {
-                m_layout.RemapElementIds(changes);
-                for (auto const& [oldId, newId] : changes)
-                    if (m_selectedElementId == oldId) m_selectedElementId = newId;
-            }
-        }
-        else if (kind == L"port-tool")
-        {
-            if (canvas && !canConnect) error = L"Ports are available in Static structure or Behaviour views.";
-            else success = m_model.CreatePort(destination, error);
-        }
-        else
-        {
-            if (destination.empty())
-            {
-                auto const root = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [](uve::ModelElement const& element)
-                    { return element.kind == uve::ModelElementKind::Package && element.parentId.empty(); });
-                if (root != m_model.Elements().end()) destination = root->id;
-            }
-            if (kind == L"package") success = m_model.AddPackage(destination, error);
-            else if (kind == L"part" || kind == L"action") success = m_model.AddToPackage(destination, kind == L"action", error);
-            else if (kind == L"parameter")
-            {
-                success = m_model.AddActionParameter(destination);
-                if (!success) error = L"Drop the parameter onto an action definition or usage.";
-            }
-            else error = L"Drop a port onto another port to create an interface.";
-        }
-        if (!success)
-        {
-            SetStatus(error);
+            SetStatus(result.error);
             return;
         }
-        if (canvas && createdId.empty() && (kind == L"part" || kind == L"action" || kind == L"port-tool"))
-        {
-            auto const desiredKind = kind == L"part" ? uve::ModelElementKind::PartDefinition :
-                kind == L"action" ? uve::ModelElementKind::ActionDefinition : uve::ModelElementKind::PortUsage;
-            auto const created = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&previousIds, desiredKind, &destination, &kind](uve::ModelElement const& element)
-                { return element.kind == desiredKind && std::find(previousIds.begin(), previousIds.end(), element.id) == previousIds.end() &&
-                    (kind != L"port-tool" || element.parentId == destination); });
-            if (created != m_model.Elements().end()) createdId = created->id;
-            else if (kind == L"port-tool")
-            {
-                auto const port = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&previousIds](uve::ModelElement const& element)
-                    { return element.kind == uve::ModelElementKind::PortUsage && std::find(previousIds.begin(), previousIds.end(), element.id) == previousIds.end(); });
-                if (port != m_model.Elements().end()) createdId = port->id;
-            }
-        }
-        if (!createdId.empty()) m_layout.SetPosition(createdId, { point.X, point.Y });
+        m_layout.RemapElementIds(result.idChanges);
+        for (auto const& [oldId, newId] : result.idChanges)
+            if (m_selectedElementId == oldId) m_selectedElementId = newId;
+        if (!result.createdId.empty()) m_layout.SetPosition(result.createdId, { point.X, point.Y });
         m_isDirty = true;
         RenderModel();
         SetStatus(L"Model updated. Save the model to persist the change.");
@@ -703,7 +628,7 @@ namespace winrt::UveSysML2::implementation
         auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
             { return view.id == m_layout.ActiveView(); });
         auto const rules = active == m_model.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
-        bool const canConnectPorts = rules && (rules->kind == uve::ViewpointKind::StaticStructure || rules->kind == uve::ViewpointKind::Behaviour);
+        bool const canConnectPorts = rules && rules->allowPortConnections;
         ViewSelector().Items().Clear();
         ComboBoxItem noView;
         noView.Content(box_value(L"No view"));
