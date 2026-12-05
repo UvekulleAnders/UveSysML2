@@ -36,6 +36,9 @@ namespace winrt::UveSysML2::implementation
         void RenderModel();
         void RenderProperties();
         void CreateProjectFiles(std::filesystem::path const& path);
+        void ShowAddView(std::wstring const& packageId);
+        void ShowAddElement(std::wstring const& ownerId);
+        void AddElementTo(std::wstring const& ownerId, uve::DropKind kind);
         void ApplyToolDrop(uve::DropKind kind);
         void ConfigureDragSource(winrt::Microsoft::UI::Xaml::UIElement const& source, std::wstring const& kind, std::wstring const& id);
         void ConfigureDropTarget(winrt::Microsoft::UI::Xaml::UIElement const& target, std::wstring const& id, bool canvas);

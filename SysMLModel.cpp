@@ -1386,7 +1386,8 @@ namespace uve
 			auto const nameToken = std::find_if(tokens.begin(), tokens.end(), [&element](Token const& token) { return token.begin == element.sourceNameStart; });
 			if (nameToken == tokens.end()) continue;
 			auto const nameIndex = static_cast<std::size_t>(std::distance(tokens.begin(), nameToken));
-			bool const editableName = element.kind != ModelElementKind::ViewDefinition && element.kind != ModelElementKind::ViewpointDefinition;
+			bool const editableName = element.kind == ModelElementKind::Package ||
+				element.kind != ModelElementKind::ViewDefinition && element.kind != ModelElementKind::ViewpointDefinition;
 			element.properties.push_back({ L"name", L"Name", element.name, editableName ? ModelPropertyType::Text : ModelPropertyType::ReadOnly, editableName, element.sourceNameStart, element.sourceNameEnd });
 			element.properties.push_back({ L"metaclass", L"SysMLv2 Type", KindName(element.kind), ModelPropertyType::ReadOnly, false, 0, 0 });
 			element.properties.push_back({ L"qualifiedName", L"Qualified Name", element.qualifiedName, ModelPropertyType::ReadOnly, false, 0, 0 });

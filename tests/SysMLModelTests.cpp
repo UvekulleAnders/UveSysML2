@@ -138,6 +138,11 @@ namespace
 		uve::SysMLModel model;
 		model.LoadText(L"package Root { package Empty; package Other; }");
 		auto const emptyId = FindElement(model, uve::ModelElementKind::Package, L"Empty").id;
+		auto const& emptyPackage = FindElement(model, uve::ModelElementKind::Package, L"Empty");
+		auto packageName = std::find_if(emptyPackage.properties.begin(), emptyPackage.properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"name"; });
+		Require(packageName != emptyPackage.properties.end() && packageName->editable,
+			"Selected package name should be editable in the properties view.");
 		std::wstring error;
 		Require(model.AddPackage(emptyId, error), "A nested package can be added to a semicolon package.");
 		auto const& child = FindElement(model, uve::ModelElementKind::Package, L"Package_1");

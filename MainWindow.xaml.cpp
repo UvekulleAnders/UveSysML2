@@ -28,6 +28,7 @@ using namespace Microsoft::UI::Xaml::Controls;
 
 namespace
 {
+    void ConfigureExplorerContextMenu(FrameworkElement const& header, uve::ModelElement const& element, std::function<void(std::wstring const&)> const& addView, std::function<void(std::wstring const&)> const& addElement);
     std::wstring KindLabel(uve::ModelElementKind kind)
     {
         switch (kind)
@@ -136,6 +137,23 @@ namespace
         Grid::SetColumn(label, 1);
         header.Children().Append(label);
         return header;
+    }
+
+    void ConfigureExplorerContextMenu(FrameworkElement const& header, uve::ModelElement const& element,
+        std::function<void(std::wstring const&)> const& addView, std::function<void(std::wstring const&)> const& addElement)
+    {
+        MenuFlyout menu;
+        MenuFlyoutItem viewItem;
+        viewItem.Text(L"Add View");
+        viewItem.IsEnabled(element.kind == uve::ModelElementKind::Package);
+        auto const id = element.id;
+        viewItem.Click([addView, id](winrt::Windows::Foundation::IInspectable const&, RoutedEventArgs const&) { addView(id); });
+        MenuFlyoutItem elementItem;
+        elementItem.Text(L"Add Element");
+        elementItem.Click([addElement, id](winrt::Windows::Foundation::IInspectable const&, RoutedEventArgs const&) { addElement(id); });
+        menu.Items().Append(viewItem);
+        menu.Items().Append(elementItem);
+        header.ContextFlyout(menu);
     }
 
     winrt::Windows::UI::Color ElementColor(uve::ModelElementKind kind)
@@ -453,6 +471,60 @@ namespace winrt::UveSysML2::implementation
         ApplyToolDrop(uve::DropKind::Parameter);
     }
 
+    void MainWindow::ShowAddElement(std::wstring const& ownerId)
+    {
+        auto const owner = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&ownerId](uve::ModelElement const& element)
+            { return element.id == ownerId; });
+        if (owner == m_model.Elements().end())
+        {
+            SetStatus(L"The selected model element no longer exists.");
+            return;
+        }
+        ContentDialog dialog;
+        dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
+        dialog.Title(box_value(L"Add Element to " + owner->qualifiedName));
+        dialog.PrimaryButtonText(L"Add");
+        dialog.CloseButtonText(L"Cancel");
+        dialog.DefaultButton(ContentDialogButton::Primary);
+        ComboBox kindPicker;
+        kindPicker.Items().Append(box_value(L"Package"));
+        kindPicker.Items().Append(box_value(L"Part"));
+        kindPicker.Items().Append(box_value(L"Action flow"));
+        kindPicker.Items().Append(box_value(L"Port"));
+        kindPicker.Items().Append(box_value(L"Action parameter"));
+        kindPicker.SelectedIndex(0);
+        dialog.Content(kindPicker);
+        auto operation = dialog.ShowAsync();
+        operation.Completed([this, ownerId, kindPicker](auto const& completed, auto const&)
+        {
+            if (completed.GetResults() != ContentDialogResult::Primary) return;
+            static constexpr uve::DropKind kinds[] = { uve::DropKind::Package, uve::DropKind::Part,
+                uve::DropKind::Action, uve::DropKind::Port, uve::DropKind::Parameter };
+            auto const selected = kindPicker.SelectedIndex();
+            if (selected < 0 || static_cast<std::size_t>(selected) >= std::size(kinds)) return;
+            AddElementTo(ownerId, kinds[selected]);
+        });
+    }
+
+    void MainWindow::AddElementTo(std::wstring const& ownerId, uve::DropKind kind)
+    {
+        std::optional<uve::ViewpointKind> viewpoint;
+        auto const active = std::find_if(m_viewsModel.Views().begin(), m_viewsModel.Views().end(), [this](uve::ModelView const& view)
+            { return view.id == m_layout.ActiveView(); });
+        if (active != m_viewsModel.Views().end()) viewpoint = active->viewpoint;
+        auto const result = uve::ApplyDrop(m_model, { kind, L"", ownerId, false, viewpoint });
+        if (!result.success)
+        {
+            SetStatus(result.error);
+            return;
+        }
+        m_layout.RemapElementIds(result.idChanges);
+        if (!result.createdId.empty()) m_selectedElementId = result.createdId;
+        m_isDirty = true;
+        RenderModel();
+        SetStatus(L"Element added. Save the project to persist the change.");
+    }
+
     void MainWindow::OnAddViewClicked(IInspectable const&, RoutedEventArgs const&)
     {
         auto const package = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [this](uve::ModelElement const& element)
@@ -462,7 +534,18 @@ namespace winrt::UveSysML2::implementation
             SetStatus(L"Select a package in the Model Explorer before adding a view.");
             return;
         }
-        auto const packageId = package->id;
+        ShowAddView(package->id);
+    }
+
+    void MainWindow::ShowAddView(std::wstring const& packageId)
+    {
+        auto const package = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&packageId](uve::ModelElement const& element)
+            { return element.id == packageId && element.kind == uve::ModelElementKind::Package; });
+        if (package == m_model.Elements().end())
+        {
+            SetStatus(L"Select a package in the Model Explorer before adding a view.");
+            return;
+        }
 
         ContentDialog dialog;
         dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
@@ -995,6 +1078,9 @@ namespace winrt::UveSysML2::implementation
                 auto const header = ExplorerHeader(element);
                 ConfigureDragSource(header, L"tree", element.id);
                 ConfigureDropTarget(header, element.id, false);
+                ConfigureExplorerContextMenu(header, element,
+                    [this](std::wstring const& id) { ShowAddView(id); },
+                    [this](std::wstring const& id) { ShowAddElement(id); });
                 node.Content(header);
                 auto const state = expansion.find(element.id);
                 node.IsExpanded(state == expansion.end() || state->second);
@@ -1020,6 +1106,9 @@ namespace winrt::UveSysML2::implementation
             auto const header = ExplorerHeader(element);
             ConfigureDragSource(header, L"tree", element.id);
             ConfigureDropTarget(header, element.id, false);
+            ConfigureExplorerContextMenu(header, element,
+                [this](std::wstring const& id) { ShowAddView(id); },
+                [this](std::wstring const& id) { ShowAddElement(id); });
             rootNode.Content(header);
             auto const state = expansion.find(element.id);
             rootNode.IsExpanded(state == expansion.end() || state->second);
