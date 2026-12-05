@@ -111,7 +111,8 @@
     </PropertyGroup>
     <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(UvePackageVersion)', '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'))" Text="Package.appxmanifest version must have four numeric components: major.minor.revision.build." />
     <Error Condition="'$(UveBuildNumber)' == ''" Text="The final package version component must be a numeric build number." />
-    <WriteLinesToFile File="$(IntDir)UveVersion.h" Lines="#define UVE_PACKAGE_VERSION L&quot;$(UvePackageVersion)&quot;%0A#define UVE_BUILD_NUMBER L&quot;$(UveBuildNumber)&quot;%0A#define UVE_BUILD_DATE L&quot;$(UveBuildDate)&quot;" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <WriteLinesToFile File="$(IntDir)UveVersion.h"
+                      Lines="#define UVE_PACKAGE_VERSION L&quot;$(UvePackageVersion)&quot;%0A#define UVE_BUILD_NUMBER L&quot;$(UveBuildNumber)&quot;%0A#define UVE_BUILD_DATE L&quot;$(UveBuildDate)&quot;" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
     <ClCompile>
