@@ -53,13 +53,10 @@ does not change execution policy or certificate stores.
 ## Release maintenance
 
 Maintain `Package.appxmanifest` as the version source. Its four components are
-`major.minor.build.revision`: the About box shows `major.minor` and `build`.
-Increment the build number for each development step; increment major or minor
-as appropriate and keep the resulting package version monotonically increasing.
-Keep revision at zero. Update the `UveBuildDate=YYYY-MM-DD` comment in the
-manifest when advancing the build number. This is the manually maintained
-development build date, not the timestamp of every local compilation. Builds
-read the manifest; they do not change it.
+`major.minor.revision.build`: the About box shows `major.minor` and the final
+component as the build number. Increment the final component for each build and
+keep the resulting package version monotonically increasing. The About build date
+is generated from the local date and time when the application is built.
 Review and update the installation script and these instructions at each
 development step as packaging or dependencies change.
 

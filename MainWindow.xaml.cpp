@@ -638,12 +638,11 @@ namespace winrt::UveSysML2::implementation
         std::wstring const packageVersion = UVE_PACKAGE_VERSION;
         auto const first = packageVersion.find(L'.');
         auto const second = packageVersion.find(L'.', first + 1);
-        auto const third = packageVersion.find(L'.', second + 1);
         ContentDialog dialog;
         dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
         dialog.Title(box_value(L"About UveSysML2"));
         dialog.Content(box_value(hstring{ L"Version " + packageVersion.substr(0, second) +
-            L"\nBuild " + packageVersion.substr(second + 1, third - second - 1) +
+            L"\nBuild " UVE_BUILD_NUMBER +
             L"\nBuild date " UVE_BUILD_DATE }));
         dialog.CloseButtonText(L"Close");
         dialog.ShowAsync();
