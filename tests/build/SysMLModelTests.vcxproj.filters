@@ -4,7 +4,13 @@
     <ClCompile Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\tests\SysMLModelTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
-    <ClCompile Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\SysMLModel.cpp">
+    <ClCompile Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\SysMLWindowsServices.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\ModelEditCommands.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\ViewLayout.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
   </ItemGroup>

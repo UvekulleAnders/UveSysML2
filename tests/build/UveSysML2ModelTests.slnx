@@ -8,7 +8,11 @@
 		<Platform Name="x64"/>
 	</Configurations>
 	<Project Path="ALL_BUILD.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="928acad3-c780-396d-bdfc-ac8cd0d1b914" DefaultStartup="true">
+		<BuildDependency Project="SysMLCore.vcxproj"/>
+		<BuildDependency Project="SysMLCoreBoundaryTests.vcxproj"/>
 		<BuildDependency Project="SysMLModelTests.vcxproj"/>
+		<BuildDependency Project="ViewpointBoundaryTests.vcxproj"/>
+		<BuildDependency Project="Viewpoints.vcxproj"/>
 		<BuildDependency Project="ZERO_CHECK.vcxproj"/>
 		<Build Solution="Debug|*" Project="false"/>
 		<Build Solution="Release|*" Project="false"/>
@@ -50,7 +54,25 @@
 		<Build Solution="MinSizeRel|*" Project="false"/>
 		<Build Solution="RelWithDebInfo|*" Project="false"/>
 	</Project>
+	<Project Path="SysMLCore.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="c6e1168e-d8fd-3844-b3b4-a60b2e8658aa">
+		<BuildDependency Project="Viewpoints.vcxproj"/>
+		<BuildDependency Project="ZERO_CHECK.vcxproj"/>
+	</Project>
+	<Project Path="SysMLCoreBoundaryTests.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="22f0f456-204e-3fa0-bcf5-0d8fb0a6fdbf">
+		<BuildDependency Project="SysMLCore.vcxproj"/>
+		<BuildDependency Project="Viewpoints.vcxproj"/>
+		<BuildDependency Project="ZERO_CHECK.vcxproj"/>
+	</Project>
 	<Project Path="SysMLModelTests.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="bdcde063-a9a1-3c95-b43f-6daa82cfdea2">
+		<BuildDependency Project="SysMLCore.vcxproj"/>
+		<BuildDependency Project="Viewpoints.vcxproj"/>
+		<BuildDependency Project="ZERO_CHECK.vcxproj"/>
+	</Project>
+	<Project Path="ViewpointBoundaryTests.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="2e8e5e47-a721-37f8-a7c4-60cf5be85f1a">
+		<BuildDependency Project="Viewpoints.vcxproj"/>
+		<BuildDependency Project="ZERO_CHECK.vcxproj"/>
+	</Project>
+	<Project Path="Viewpoints.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="7bd241e1-3635-3789-b384-0fc679352834">
 		<BuildDependency Project="ZERO_CHECK.vcxproj"/>
 	</Project>
 	<Project Path="ZERO_CHECK.vcxproj" Type="8bc9ceb8-8b4a-11d0-8d11-00a0c91bc942" Id="1c0dfc8c-2302-37df-85eb-b8b2f98cbbee"/>

@@ -1,34 +1,93 @@
-Start testing: Nov 27 17:20 Västeuropa, normaltid
+Start testing: Dec 05 19:33 Västeuropa, normaltid
 ----------------------------------------------------------
-1/1 Testing: SysMLModelTests
-1/1 Test: SysMLModelTests
+1/3 Testing: SysMLModelTests
+1/3 Test: SysMLModelTests
 Command: "C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/Debug/SysMLModelTests.exe"
 Directory: C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build
-"SysMLModelTests" start time: Nov 27 17:20 Västeuropa, normaltid
+"SysMLModelTests" start time: Dec 05 19:33 Västeuropa, normaltid
 Output:
 ----------------------------------------------------------
 PASS NewModelHasRootPackage
 PASS ParserRecognizesPartsActionsAndOwnedParameters
+PASS ParserRecognizesNestedPackages
+PASS PackageCreationAndRename
+PASS ImportsResolveVisibleMembersInOpenFile
+PASS ImportsRespectPackageVisibilityAndNearestScope
+PASS UnsupportedImportsAndReferencedPackageRenameAreSafe
+PASS CreateViewpointsAndRoundTripViews
+PASS NamedViewIsAddedToSelectedPackage
+PASS NamedViewRejectsInvalidPackageAndName
+PASS CompanionViewPackagePathRoundTrips
+PASS ViewUsageCanPrecedeBuiltinLibrary
+PASS ViewDeclarationsRespectVisibility
+PASS ViewRulesSeparateStructureAndBehaviour
+PASS ViewCreationRejectsConflictingLibrary
+PASS ViewRenameAndBuiltinProtection
+PASS UnresolvedRelationshipsProduceDiagnostics
+PASS NestedActionRelationshipsUseInnermostScope
+PASS ViewLayoutMigrationAndIsolation
+PASS ViewLayoutMigratesLegacyParameterIds
+PASS ViewLayoutMigratesNestedLegacyIdsInBothVersions
+PASS ViewLayoutProtectsOnlyRejectedSidecars
 PASS ParserReportsUnbalancedBraces
 PASS AddPartCreatesDefinitionAndUsage
-PASS NestedPackagesHaveQualifiedOwnership
-FAIL AddPackageCreatesNestedPackage: Created package should be a child of the target package.
-FAIL AddPartTargetsRequestedPackage: Generated part should be owned by target package.
-FAIL PackageNamesAreScopedForGeneratedElements: Generated names should be unique within target package, not globally.
 PASS AddActionFlowCreatesOrderedSteps
+PASS CreatedIdentityPersistsAndIsDistinct
+PASS IdentityDiagnosticsAndOwnership
+PASS IdentityDefinitionConflictsAreSafe
+PASS IdentityMetadataErrorsAndPortDefinitions
+PASS OwnedPortsAndInterfaces
+PASS CreatePortOnTypedUsage
+PASS ConnectInheritedPorts
+PASS MoveAndInstantiateDefinitions
+PASS CreateToolsInSelectedPackageAndInstantiatePort
+PASS DropCommandsKeepUiIndependent
+PASS DropCommandsApplyPortViewPolicy
 PASS AddActionParameterRequiresAndUsesSelectedAction
-FAIL ParserRecognizesFlowMessageAndSuccession: Parser should recognize flow, message, and succession flow declarations.
+PASS AddParameterKeepsActionSyntaxAndIdentity
+PASS ParserRecognizesFlowMessageAndSuccession
 PASS SetPropertyEditsNameAndReportsIdChange
 PASS SetPropertyRejectsInvalidNameAndType
-FAIL SaveAndOpenRoundTripUtf8: Expected model element was not found.
+PASS SaveAndOpenRoundTripUtf8
+PASS OpenRejectsInvalidUtf8WithoutChangingModel
 PASS SaveRejectsUnwritablePath
-10/15 tests passed
+44/44 tests passed
 <end of output>
-Test time =   0.03 sec
+Test time =   0.16 sec
 ----------------------------------------------------------
-Test Failed.
-"SysMLModelTests" end time: Nov 27 17:20 Västeuropa, normaltid
+Test Passed.
+"SysMLModelTests" end time: Dec 05 19:33 Västeuropa, normaltid
 "SysMLModelTests" time elapsed: 00:00:00
 ----------------------------------------------------------
 
-End testing: Nov 27 17:20 Västeuropa, normaltid
+2/3 Testing: SysMLCoreBoundaryTests
+2/3 Test: SysMLCoreBoundaryTests
+Command: "C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/Debug/SysMLCoreBoundaryTests.exe"
+Directory: C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build
+"SysMLCoreBoundaryTests" start time: Dec 05 19:33 Västeuropa, normaltid
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"SysMLCoreBoundaryTests" end time: Dec 05 19:33 Västeuropa, normaltid
+"SysMLCoreBoundaryTests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/3 Testing: ViewpointBoundaryTests
+3/3 Test: ViewpointBoundaryTests
+Command: "C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/Debug/ViewpointBoundaryTests.exe"
+Directory: C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build
+"ViewpointBoundaryTests" start time: Dec 05 19:33 Västeuropa, normaltid
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"ViewpointBoundaryTests" end time: Dec 05 19:33 Västeuropa, normaltid
+"ViewpointBoundaryTests" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 05 19:33 Västeuropa, normaltid

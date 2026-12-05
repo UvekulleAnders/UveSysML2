@@ -23,6 +23,70 @@ namespace
 		if (!condition) throw std::runtime_error(message);
 	}
 
+	uve::ModelElement const& FindElement(uve::SysMLModel const& model, uve::ModelElementKind kind, std::wstring const& name);
+
+	void CompanionViewPackagePathRoundTrips()
+	{
+		uve::SysMLModel mainModel;
+		mainModel.LoadText(L"package Project { package Analysis { } }");
+		auto const mainPackage = FindElement(mainModel, uve::ModelElementKind::Package, L"Analysis");
+		uve::SysMLModel viewsModel;
+		viewsModel.NewModel();
+		std::wstring packageId, viewId, error;
+		Require(viewsModel.EnsurePackagePath(mainPackage.qualifiedName, packageId, error), "Companion package path should mirror the main model.");
+		Require(viewsModel.AddView(packageId, L"StructuralOverview", uve::ViewpointKind::StaticStructure, viewId, error), "View should be added to the mirrored companion package.");
+
+		auto const directory = std::filesystem::temp_directory_path() / (L"UveCompanionViewTests-" + std::to_wstring(GetCurrentProcessId()));
+		std::filesystem::create_directories(directory);
+		auto const path = directory / L"ViewsAndViewpoints.sysml";
+		Require(viewsModel.Save(path, error), "Companion file should save.");
+		uve::SysMLModel reloaded;
+		Require(reloaded.Open(path, error), "Companion file should reopen.");
+		auto const view = std::find_if(reloaded.Views().begin(), reloaded.Views().end(), [](uve::ModelView const& candidate)
+			{ return candidate.name == L"StructuralOverview"; });
+		auto const viewElement = view == reloaded.Views().end() ? reloaded.Elements().end() : std::find_if(reloaded.Elements().begin(), reloaded.Elements().end(), [&view](uve::ModelElement const& element)
+			{ return element.id == view->id && element.kind == uve::ModelElementKind::ViewUsage; });
+		auto const mirroredPackage = std::find_if(reloaded.Elements().begin(), reloaded.Elements().end(), [&viewElement, &reloaded](uve::ModelElement const& element)
+			{ return viewElement != reloaded.Elements().end() && element.id == viewElement->parentId; });
+		Require(viewElement != reloaded.Elements().end() && mirroredPackage != reloaded.Elements().end() && mirroredPackage->qualifiedName == L"Project.Analysis",
+			"Reloaded companion view should retain its mirrored package ownership.");
+		std::filesystem::remove_all(directory);
+	}
+
+	void NamedViewIsAddedToSelectedPackage()
+	{
+		uve::SysMLModel model;
+		model.LoadText(L"package Project { package Analysis { } }");
+		auto const packageId = FindElement(model, uve::ModelElementKind::Package, L"Analysis").id;
+		std::wstring viewId, error;
+		Require(model.AddView(packageId, L"StructuralOverview", uve::ViewpointKind::StaticStructure, viewId, error), "Named view should be created under the selected package: " + std::string(error.begin(), error.end()));
+		auto const view = std::find_if(model.Elements().begin(), model.Elements().end(), [&viewId](uve::ModelElement const& element)
+			{ return element.id == viewId && element.kind == uve::ModelElementKind::ViewUsage; });
+		Require(view != model.Elements().end() && view->parentId == packageId, "View usage should be owned by the selected package.");
+		Require(view->name == L"StructuralOverview" && model.Views().size() == 1 && model.Views().front().viewpoint == uve::ViewpointKind::StaticStructure,
+			"View name and selected viewpoint should be retained.");
+		Require(model.Source().find(L"package Analysis { \n        view StructuralOverview : UveViewpoints::StaticStructureView;") != std::wstring::npos,
+			"Named view declaration should be inserted into the selected package.");
+	}
+
+	void NamedViewRejectsInvalidPackageAndName()
+	{
+		uve::SysMLModel model;
+		model.NewModel();
+		std::wstring viewId, error;
+		Require(!model.AddView(L"missing", L"Overview", uve::ViewpointKind::Behaviour, viewId, error) && !error.empty(),
+			"Unknown package should be rejected.");
+		error.clear();
+		auto const rootId = model.Elements().front().id;
+		Require(!model.AddView(rootId, L"not a valid name", uve::ViewpointKind::Behaviour, viewId, error) && !error.empty(),
+			"Invalid SysML view name should be rejected.");
+		error.clear();
+		Require(model.AddView(rootId, L"Overview", uve::ViewpointKind::Behaviour, viewId, error), "First named view should succeed.");
+		error.clear();
+		Require(!model.AddView(rootId, L"Overview", uve::ViewpointKind::StaticStructure, viewId, error) && !error.empty(),
+			"Duplicate view name in a package should be rejected.");
+	}
+
 	uve::ModelElement const& FindElement(uve::SysMLModel const& model, uve::ModelElementKind kind, std::wstring const& name)
 	{
 		for (auto const& element : model.Elements())
@@ -740,6 +804,9 @@ int main()
 		{ "ImportsRespectPackageVisibilityAndNearestScope", ImportsRespectPackageVisibilityAndNearestScope },
 		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
 		{ "CreateViewpointsAndRoundTripViews", CreateViewpointsAndRoundTripViews },
+		{ "NamedViewIsAddedToSelectedPackage", NamedViewIsAddedToSelectedPackage },
+		{ "NamedViewRejectsInvalidPackageAndName", NamedViewRejectsInvalidPackageAndName },
+		{ "CompanionViewPackagePathRoundTrips", CompanionViewPackagePathRoundTrips },
 		{ "ViewUsageCanPrecedeBuiltinLibrary", ViewUsageCanPrecedeBuiltinLibrary },
 		{ "ViewDeclarationsRespectVisibility", ViewDeclarationsRespectVisibility },
 		{ "ViewRulesSeparateStructureAndBehaviour", ViewRulesSeparateStructureAndBehaviour },

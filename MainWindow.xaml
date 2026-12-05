@@ -16,14 +16,32 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <CommandBar Grid.Row="0">
-            <AppBarButton x:Name="NewButton" Label="New" Click="OnNewClicked" />
-            <AppBarButton x:Name="OpenButton" Label="Open" Click="OnOpenClicked" />
-            <AppBarButton x:Name="SaveButton" Label="Save" Click="OnSaveClicked" />
-            <AppBarButton x:Name="SaveAsButton" Label="Save As" Click="OnSaveAsClicked" />
-            <AppBarButton x:Name="SaveViewButton" Label="Save View" Click="OnSaveViewClicked" />
-            <AppBarButton x:Name="AboutButton" Label="About" Click="OnAboutClicked" />
-        </CommandBar>
+        <MenuBar Grid.Row="0">
+            <MenuBarItem Title="File">
+                <MenuFlyoutItem Text="New…" Click="OnNewClicked" />
+                <MenuFlyoutItem Text="Open…" Click="OnOpenClicked" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Text="Save" Click="OnSaveClicked" />
+                <MenuFlyoutItem Text="Save As…" Click="OnSaveAsClicked" />
+            </MenuBarItem>
+            <MenuBarItem Title="Project">
+                <MenuFlyoutItem Text="Add package" Click="OnAddPackageClicked" />
+                <MenuFlyoutItem Text="Add part" Click="OnAddPartClicked" />
+                <MenuFlyoutItem Text="Add action flow" Click="OnAddActionFlowClicked" />
+                <MenuFlyoutItem Text="Add port" Click="OnAddPortClicked" />
+                <MenuFlyoutItem Text="Add action parameter" Click="OnAddActionParameterClicked" />
+                <MenuFlyoutItem Text="Add view…" Click="OnAddViewClicked" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Text="Apply property text" Click="OnApplyPropertiesClicked" />
+            </MenuBarItem>
+            <MenuBarItem Title="View">
+                <MenuFlyoutItem Text="Create view" Click="OnCreateViewClicked" />
+                <MenuFlyoutItem Text="Save view layout" Click="OnSaveViewClicked" />
+            </MenuBarItem>
+            <MenuBarItem Title="Help">
+                <MenuFlyoutItem Text="About" Click="OnAboutClicked" />
+            </MenuBarItem>
+        </MenuBar>
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
@@ -55,7 +73,6 @@
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <ComboBox x:Name="ViewSelector" Header="View" MinWidth="180" SelectionChanged="OnViewSelectionChanged" />
                             <ComboBox x:Name="ViewpointSelector" Header="Viewpoint for new view" MinWidth="190" />
-                            <Button Content="Create View" VerticalAlignment="Bottom" Click="OnCreateViewClicked" />
                         </StackPanel>
                         <ScrollViewer MaxHeight="100" VerticalScrollBarVisibility="Auto">
                             <TextBlock x:Name="ViewNotice" TextWrapping="Wrap" />
@@ -67,33 +84,29 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Column="2" BorderBrush="#FFD6D6D6" BorderThickness="1,0,0,0">
-                <TabView x:Name="RightPaneTabs">
-                    <TabViewItem Header="Toolbox">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <Border Padding="12">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Structure" FontWeight="SemiBold" />
-                                    <Button x:Name="AddPackageButton" HorizontalAlignment="Stretch" />
-                                    <Button x:Name="AddPartButton" HorizontalAlignment="Stretch" />
-                                    <Button x:Name="AddPortButton" HorizontalAlignment="Stretch" />
-                                    <TextBlock Text="In a Static structure or Behaviour view, drag Connect from one port onto another to create an interface." TextWrapping="Wrap" />
-                                    <TextBlock Text="Behavior" FontWeight="SemiBold" Margin="0,12,0,0" />
-                                    <Button x:Name="AddActionFlowButton" HorizontalAlignment="Stretch" />
-                                    <Button x:Name="AddActionParameterButton" HorizontalAlignment="Stretch" />
-                                    <TextBlock Text="Drag a tool onto an owner in the tree or diagram. Drag tree definitions into a view to instantiate them, or onto an owner in the tree to move them." TextWrapping="Wrap" Margin="0,12,0,0" />
-                                </StackPanel>
-                            </Border>
-                        </ScrollViewer>
-                    </TabViewItem>
-                    <TabViewItem Header="Properties">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="PropertiesPanel" Spacing="8" Margin="12">
-                                <TextBlock Text="Select a model element to inspect its properties." TextWrapping="Wrap" />
-                            </StackPanel>
-                        </ScrollViewer>
-                    </TabViewItem>
-                </TabView>
+            <Border Grid.Column="2" BorderBrush="#FFD6D6D6" BorderThickness="1,0,0,0" Padding="12">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="Toolbox — drag onto an owner or view" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <Border x:Name="AddPackageTool" Padding="8" Background="#FFEAF1F8" CornerRadius="4"><TextBlock Text="Package" /></Border>
+                            <Border x:Name="AddPartTool" Padding="8" Background="#FFEAF1F8" CornerRadius="4"><TextBlock Text="Part (definition and usage)" /></Border>
+                            <Border x:Name="AddPortTool" Padding="8" Background="#FFEAF1F8" CornerRadius="4"><TextBlock Text="Port" /></Border>
+                            <Border x:Name="AddActionFlowTool" Padding="8" Background="#FFFFF2D9" CornerRadius="4"><TextBlock Text="Action flow" /></Border>
+                            <Border x:Name="AddActionParameterTool" Padding="8" Background="#FFFFF2D9" CornerRadius="4"><TextBlock Text="Input parameter" /></Border>
+                            <TextBlock Text="Connect two ports in Static structure or Behaviour views to create an interface." TextWrapping="Wrap" />
+                        </StackPanel>
+                    </ScrollViewer>
+                    <Border Grid.Row="1" BorderBrush="#FFD6D6D6" BorderThickness="0,1,0,1" Padding="0,8">
+                        <TextBlock Text="Properties editor" FontWeight="SemiBold" />
+                    </Border>
+                    <TextBox x:Name="PropertiesEditor" Grid.Row="2" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" PlaceholderText="Select an element to edit properties as key=value lines." />
+                </Grid>
             </Border>
         </Grid>
 

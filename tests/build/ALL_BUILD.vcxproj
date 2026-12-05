@@ -174,9 +174,25 @@ if %errorlevel% neq 0 goto :VCEnd</Command>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <CopyToOutputDirectory>Never</CopyToOutputDirectory>
     </ProjectReference>
+    <ProjectReference Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\tests\build\SysMLCore.vcxproj">
+      <Project>{C6E1168E-D8FD-3844-B3B4-A60B2E8658AA}</Project>
+      <Name>SysMLCore</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\tests\build\SysMLCoreBoundaryTests.vcxproj">
+      <Project>{22F0F456-204E-3FA0-BCF5-0D8FB0A6FDBF}</Project>
+      <Name>SysMLCoreBoundaryTests</Name>
+    </ProjectReference>
     <ProjectReference Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\tests\build\SysMLModelTests.vcxproj">
       <Project>{BDCDE063-A9A1-3C95-B43F-6DAA82CFDEA2}</Project>
       <Name>SysMLModelTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\tests\build\ViewpointBoundaryTests.vcxproj">
+      <Project>{2E8E5E47-A721-37F8-A7C4-60CF5BE85F1A}</Project>
+      <Name>ViewpointBoundaryTests</Name>
+    </ProjectReference>
+    <ProjectReference Include="C:\Users\Anders Sandberg\source\repos\UvekulleAnders\UveSysML2\UveSysML2\tests\build\Viewpoints.vcxproj">
+      <Project>{7BD241E1-3635-3789-B384-0FC679352834}</Project>
+      <Name>Viewpoints</Name>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

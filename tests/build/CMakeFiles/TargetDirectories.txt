@@ -2,7 +2,11 @@ C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/b
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/Nightly.dir
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/Continuous.dir
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/NightlyMemoryCheck.dir
+C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/Viewpoints.dir
+C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/SysMLCore.dir
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/SysMLModelTests.dir
+C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/SysMLCoreBoundaryTests.dir
+C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/ViewpointBoundaryTests.dir
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/RUN_TESTS.dir
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/ALL_BUILD.dir
 C:/Users/Anders Sandberg/source/repos/UvekulleAnders/UveSysML2/UveSysML2/tests/build/CMakeFiles/ZERO_CHECK.dir

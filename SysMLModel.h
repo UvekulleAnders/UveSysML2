@@ -98,6 +98,8 @@ namespace uve
 		bool InstantiateDefinition(std::wstring const& definitionId, std::wstring& createdId, std::wstring& error);
 		bool InstantiatePortDefinition(std::wstring const& definitionId, std::wstring const& ownerId, std::wstring& createdId, std::wstring& error);
 		bool AddView(ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error);
+		bool AddView(std::wstring const& packageId, std::wstring const& name, ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error);
+		bool EnsurePackagePath(std::wstring const& qualifiedPackageName, std::wstring& packageId, std::wstring& error);
 		bool SetProperty(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error);
 
 		std::wstring const& Source() const noexcept;

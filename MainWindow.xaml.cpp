@@ -4,6 +4,7 @@
 #include "UveVersion.h"
 #include "ViewpointRules.h"
 #include <commdlg.h>
+#include <shobjidl.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Microsoft.UI.Text.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
@@ -164,6 +165,22 @@ namespace
         return true;
     }
 
+    bool ChooseProjectDirectory(std::filesystem::path& path)
+    {
+        winrt::com_ptr<IFileOpenDialog> dialog;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put())))) return false;
+        FILEOPENDIALOGOPTIONS options{};
+        if (FAILED(dialog->GetOptions(&options)) || FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST))) return false;
+        if (FAILED(dialog->Show(nullptr))) return false;
+        winrt::com_ptr<IShellItem> item;
+        if (FAILED(dialog->GetResult(item.put()))) return false;
+        PWSTR folder{};
+        if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &folder))) return false;
+        path = folder;
+        CoTaskMemFree(folder);
+        return true;
+    }
+
     bool ChooseSavePath(std::filesystem::path const& currentPath, std::filesystem::path& path)
     {
         std::array<wchar_t, 32768> fileName{};
@@ -180,6 +197,11 @@ namespace
         path = std::filesystem::path(fileName.data());
         return true;
     }
+
+    std::filesystem::path ViewsAndViewpointsPath(std::filesystem::path const& modelPath)
+    {
+        return modelPath.parent_path() / L"ViewsAndViewpoints.sysml";
+    }
 }
 
 namespace winrt::UveSysML2::implementation
@@ -187,7 +209,7 @@ namespace winrt::UveSysML2::implementation
     MainWindow::MainWindow()
     {
         InitializeComponent();
-        auto tool = [this](Button const& button, std::wstring const& labelText, std::wstring const& kind, uve::ModelElementKind iconKind)
+        auto tool = [this](FrameworkElement const& item, std::wstring const& labelText, std::wstring const& kind, uve::ModelElementKind iconKind)
         {
             TextBlock label;
             label.Text(hstring{ labelText });
@@ -196,19 +218,20 @@ namespace winrt::UveSysML2::implementation
             content.Orientation(Orientation::Horizontal);
             content.Children().Append(ExplorerIcon(iconKind, label));
             content.Children().Append(label);
-            button.Content(content);
-            Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(button, hstring{ labelText });
-            ConfigureDragSource(button, kind, L"");
+            item.as<Border>().Child(content);
+            Microsoft::UI::Xaml::Automation::AutomationProperties::SetName(item, hstring{ labelText });
+            ConfigureDragSource(item, kind, L"");
         };
-        tool(AddPackageButton(), L"Package", L"package", uve::ModelElementKind::Package);
-        tool(AddPartButton(), L"Part (definition and usage)", L"part", uve::ModelElementKind::PartDefinition);
-        tool(AddPortButton(), L"Port", L"port-tool", uve::ModelElementKind::PortUsage);
-        tool(AddActionFlowButton(), L"Action flow", L"action", uve::ModelElementKind::ActionDefinition);
-        tool(AddActionParameterButton(), L"Input parameter", L"parameter", uve::ModelElementKind::ActionParameter);
+        tool(AddPackageTool(), L"Package", L"package", uve::ModelElementKind::Package);
+        tool(AddPartTool(), L"Part (definition and usage)", L"part", uve::ModelElementKind::PartDefinition);
+        tool(AddPortTool(), L"Port", L"port-tool", uve::ModelElementKind::PortUsage);
+        tool(AddActionFlowTool(), L"Action flow", L"action", uve::ModelElementKind::ActionDefinition);
+        tool(AddActionParameterTool(), L"Input parameter", L"parameter", uve::ModelElementKind::ActionParameter);
         ConfigureDropTarget(DiagramCanvas(), L"", true);
         for (auto const& rule : uve::BuiltinViewpoints()) ViewpointSelector().Items().Append(box_value(hstring{ rule.name }));
         ViewpointSelector().SelectedIndex(0);
         m_model.NewModel();
+        m_viewsModel.NewModel();
         RenderModel();
     }
 
@@ -271,7 +294,7 @@ namespace winrt::UveSysML2::implementation
                 }
             }
         }
-        auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
+        auto const active = std::find_if(m_viewsModel.Views().begin(), m_viewsModel.Views().end(), [this](uve::ModelView const& view)
             { return view.id == m_layout.ActiveView(); });
         std::optional<uve::DropKind> dropKind;
         if (kind == L"tree") dropKind = uve::DropKind::Tree;
@@ -287,7 +310,7 @@ namespace winrt::UveSysML2::implementation
             return;
         }
         std::optional<uve::ViewpointKind> viewpoint;
-        if (active != m_model.Views().end()) viewpoint = active->viewpoint;
+        if (active != m_viewsModel.Views().end()) viewpoint = active->viewpoint;
         auto const result = uve::ApplyDrop(m_model, { *dropKind, sourceId, destination, canvas, viewpoint });
         if (!result.success)
         {
@@ -305,13 +328,226 @@ namespace winrt::UveSysML2::implementation
 
     void MainWindow::OnNewClicked(IInspectable const&, RoutedEventArgs const&)
     {
+        ContentDialog dialog;
+        dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
+        dialog.Title(box_value(L"Create new"));
+        dialog.PrimaryButtonText(L"Create");
+        dialog.CloseButtonText(L"Cancel");
+        dialog.DefaultButton(ContentDialogButton::Primary);
+
+        RadioButton newFile;
+        newFile.Content(box_value(L"SysML file — create a blank model and choose its path when saving."));
+        newFile.IsChecked(true);
+        RadioButton newProject;
+        newProject.Content(box_value(L"Model project — choose a project folder and main SysML filename."));
+        StackPanel choices;
+        choices.Spacing(12.0);
+        choices.Children().Append(newFile);
+        choices.Children().Append(newProject);
+        dialog.Content(choices);
+
+        auto operation = dialog.ShowAsync();
+        operation.Completed([this, newProject](auto const& completed, auto const&)
+        {
+            if (completed.GetResults() != ContentDialogResult::Primary) return;
+            auto const createProject = newProject.IsChecked().Value();
+            std::filesystem::path projectDirectory;
+            if (createProject && !ChooseProjectDirectory(projectDirectory)) return;
+            if (createProject)
+            {
+                ContentDialog fileNameDialog;
+                fileNameDialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
+                fileNameDialog.Title(box_value(L"Main SysML filename"));
+                fileNameDialog.PrimaryButtonText(L"Create");
+                fileNameDialog.CloseButtonText(L"Cancel");
+                fileNameDialog.DefaultButton(ContentDialogButton::Primary);
+                TextBox fileNameInput;
+                fileNameInput.Text(L"Model.sysml");
+                TextBlock fileNameLabel;
+                fileNameLabel.Text(L"Main SysML filename (a project folder with this name will be created)");
+                StackPanel fileNameContent;
+                fileNameContent.Spacing(8.0);
+                fileNameContent.Children().Append(fileNameLabel);
+                fileNameContent.Children().Append(fileNameInput);
+                fileNameDialog.Content(fileNameContent);
+                auto nameOperation = fileNameDialog.ShowAsync();
+                nameOperation.Completed([this, fileNameInput, projectDirectory](auto const& nameCompleted, auto const&)
+                {
+                    if (nameCompleted.GetResults() != ContentDialogResult::Primary) return;
+                    auto const enteredName = std::wstring(fileNameInput.Text().c_str());
+                    auto fileName = std::filesystem::path(enteredName).filename();
+                    if (fileName.empty() || enteredName != fileName.wstring() || fileName == L"." || fileName == L"..")
+                    {
+                        SetStatus(L"Enter a main SysML filename.");
+                        return;
+                    }
+                    if (fileName.extension().empty()) fileName.replace_extension(L".sysml");
+                    auto const createdDirectory = projectDirectory / fileName.stem();
+                    std::error_code fileError;
+                    if (!std::filesystem::create_directory(createdDirectory, fileError))
+                    {
+                        SetStatus(fileError ? L"Could not create project directory." : L"A project directory with that name already exists.");
+                        return;
+                    }
+                    CreateProjectFiles(createdDirectory / fileName);
+                });
+                return;
+            }
+            CreateProjectFiles({});
+        });
+    }
+
+    void MainWindow::CreateProjectFiles(std::filesystem::path const& path)
+    {
+        auto const createProject = !path.empty();
+
         m_model.NewModel();
+        m_viewsModel.NewModel();
         m_resetExplorerExpansion = true;
         m_layout.Clear();
         m_selectedElementId.clear();
         m_isDirty = false;
+        if (createProject)
+        {
+            std::wstring error;
+            if (!m_model.Save(path, error))
+            {
+                SetStatus(error);
+                return;
+            }
+            if (!m_viewsModel.Save(ViewsAndViewpointsPath(path), error))
+            {
+                SetStatus(L"Main model created, but the views companion could not be saved: " + error);
+                return;
+            }
+            if (!m_layout.Save(path, error))
+                SetStatus(L"Model created, but its view layout could not be saved: " + error);
+        }
         RenderModel();
-        SetStatus(L"New model. Add elements with the toolbox, then save the .sysml file.");
+        SetStatus(createProject ? L"New model project created at " + path.wstring() :
+            L"New SysML model created. Choose Save As to set its file path and name.");
+    }
+
+    void MainWindow::OnAddPackageClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        ApplyToolDrop(uve::DropKind::Package);
+    }
+
+    void MainWindow::OnAddPartClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        ApplyToolDrop(uve::DropKind::Part);
+    }
+
+    void MainWindow::OnAddActionFlowClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        ApplyToolDrop(uve::DropKind::Action);
+    }
+
+    void MainWindow::OnAddPortClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        ApplyToolDrop(uve::DropKind::Port);
+    }
+
+    void MainWindow::OnAddActionParameterClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        ApplyToolDrop(uve::DropKind::Parameter);
+    }
+
+    void MainWindow::OnAddViewClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto const package = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [this](uve::ModelElement const& element)
+            { return element.id == m_selectedElementId && element.kind == uve::ModelElementKind::Package; });
+        if (package == m_model.Elements().end())
+        {
+            SetStatus(L"Select a package in the Model Explorer before adding a view.");
+            return;
+        }
+        auto const packageId = package->id;
+
+        ContentDialog dialog;
+        dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
+        dialog.Title(box_value(L"Add view to " + package->qualifiedName));
+        dialog.PrimaryButtonText(L"Create");
+        dialog.CloseButtonText(L"Cancel");
+        dialog.DefaultButton(ContentDialogButton::Primary);
+
+        StackPanel content;
+        content.Spacing(8.0);
+        TextBlock nameLabel;
+        nameLabel.Text(L"View name");
+        TextBox nameInput;
+        nameInput.Text(L"View_1");
+        nameInput.SelectAll();
+        TextBlock viewpointLabel;
+        viewpointLabel.Text(L"Viewpoint");
+        ComboBox viewpointInput;
+        auto const& definitions = uve::BuiltinViewpoints();
+        for (auto const& definition : definitions)
+            viewpointInput.Items().Append(box_value(hstring{ definition.name }));
+        viewpointInput.SelectedIndex(0);
+        content.Children().Append(nameLabel);
+        content.Children().Append(nameInput);
+        content.Children().Append(viewpointLabel);
+        content.Children().Append(viewpointInput);
+        dialog.Content(content);
+
+        auto operation = dialog.ShowAsync();
+        operation.Completed([this, packageId, nameInput, viewpointInput](auto const& completed, auto const&)
+        {
+            if (completed.GetResults() != ContentDialogResult::Primary) return;
+            auto const selectedIndex = viewpointInput.SelectedIndex();
+            auto const& available = uve::BuiltinViewpoints();
+            if (selectedIndex < 0 || static_cast<std::size_t>(selectedIndex) >= available.size())
+            {
+                SetStatus(L"Select a viewpoint before creating the view.");
+                return;
+            }
+            auto const selectedPackage = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [packageId](uve::ModelElement const& element)
+                { return element.id == packageId; });
+            if (selectedPackage == m_model.Elements().end())
+            {
+                SetStatus(L"The selected package no longer exists.");
+                return;
+            }
+            std::wstring companionPackageId, viewId, error;
+            if (!m_viewsModel.EnsurePackagePath(selectedPackage->qualifiedName, companionPackageId, error))
+            {
+                SetStatus(error);
+                return;
+            }
+            auto const viewName = std::wstring(nameInput.Text().c_str());
+            if (!m_viewsModel.AddView(companionPackageId, viewName, available[static_cast<std::size_t>(selectedIndex)].kind, viewId, error))
+            {
+                SetStatus(error);
+                return;
+            }
+            m_layout.SetActiveView(viewId);
+            m_isDirty = true;
+            RenderModel();
+            SetStatus(L"View " + viewName + L" created in the selected package. Save the project to persist it.");
+        });
+    }
+
+    void MainWindow::ApplyToolDrop(uve::DropKind kind)
+    {
+        std::wstring destination;
+        auto const selected = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [this](uve::ModelElement const& element)
+            { return element.id == m_selectedElementId; });
+        if (selected != m_model.Elements().end()) destination = selected->id;
+        auto const active = std::find_if(m_viewsModel.Views().begin(), m_viewsModel.Views().end(), [this](uve::ModelView const& view)
+            { return view.id == m_layout.ActiveView(); });
+        std::optional<uve::ViewpointKind> viewpoint;
+        if (active != m_viewsModel.Views().end()) viewpoint = active->viewpoint;
+        auto const result = uve::ApplyDrop(m_model, { kind, L"", destination, false, viewpoint });
+        if (!result.success)
+        {
+            SetStatus(result.error);
+            return;
+        }
+        m_layout.RemapElementIds(result.idChanges);
+        m_isDirty = true;
+        RenderModel();
+        SetStatus(L"Model updated. Save the model to persist the change.");
     }
 
     void MainWindow::OnAboutClicked(IInspectable const&, RoutedEventArgs const&)
@@ -341,7 +577,34 @@ namespace winrt::UveSysML2::implementation
             SetStatus(error);
             return;
         }
+        uve::SysMLModel loadedViewsModel;
+        loadedViewsModel.NewModel();
+        auto const companionPath = ViewsAndViewpointsPath(path);
+        bool const companionExists = std::filesystem::exists(companionPath);
+        if (companionExists && !loadedViewsModel.Open(companionPath, error))
+        {
+            SetStatus(L"Main model opened, but its views companion could not be opened: " + error);
+            return;
+        }
+        if (!companionExists)
+        {
+            std::wstring companionRootId;
+            auto const rootPackage = std::find_if(loadedModel.Elements().begin(), loadedModel.Elements().end(), [](uve::ModelElement const& element)
+                { return element.kind == uve::ModelElementKind::Package && element.parentId.empty(); });
+            if (rootPackage != loadedModel.Elements().end() &&
+                !loadedViewsModel.EnsurePackagePath(rootPackage->qualifiedName, companionRootId, error))
+            {
+                SetStatus(L"Main model opened, but its views companion could not be initialized: " + error);
+                return;
+            }
+            if (!loadedViewsModel.Save(companionPath, error))
+            {
+                SetStatus(L"Main model opened, but its views companion could not be created: " + error);
+                return;
+            }
+        }
         m_model = std::move(loadedModel);
+        m_viewsModel = std::move(loadedViewsModel);
         m_resetExplorerExpansion = true;
         m_layout.Clear();
         m_selectedElementId.clear();
@@ -402,10 +665,11 @@ namespace winrt::UveSysML2::implementation
         {
             auto message = L"Opened " + path.filename().wstring();
             if (!m_model.Diagnostics().empty()) message += L". " + m_model.Diagnostics().front();
+            if (!m_viewsModel.Diagnostics().empty()) message += L". " + m_viewsModel.Diagnostics().front();
             SetStatus(message);
         }
         m_isDirty = false;
-        if (!m_layout.ActiveView().empty() && std::none_of(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
+        if (!m_layout.ActiveView().empty() && std::none_of(m_viewsModel.Views().begin(), m_viewsModel.Views().end(), [this](uve::ModelView const& view)
             { return view.id == m_layout.ActiveView(); }))
         {
             m_layout.SetActiveView(L"");
@@ -431,6 +695,18 @@ namespace winrt::UveSysML2::implementation
 
     void MainWindow::OnCreateViewClicked(IInspectable const&, RoutedEventArgs const&)
     {
+        auto packageId = m_viewsModel.Elements().empty() ? std::wstring{} : m_viewsModel.Elements().front().id;
+        auto const selectedPackage = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [this](uve::ModelElement const& element)
+            { return element.id == m_selectedElementId && element.kind == uve::ModelElementKind::Package; });
+        if (selectedPackage != m_model.Elements().end())
+        {
+            std::wstring error;
+            if (!m_viewsModel.EnsurePackagePath(selectedPackage->qualifiedName, packageId, error))
+            {
+                SetStatus(error);
+                return;
+            }
+        }
         auto const index = ViewpointSelector().SelectedIndex();
         auto const& definitions = uve::BuiltinViewpoints();
         if (index < 0 || static_cast<std::size_t>(index) >= definitions.size())
@@ -439,7 +715,8 @@ namespace winrt::UveSysML2::implementation
             return;
         }
         std::wstring id, error;
-        if (!m_model.AddView(definitions[static_cast<std::size_t>(index)].kind, id, error))
+        auto const name = L"View_" + std::to_wstring(m_viewsModel.Views().size() + 1);
+        if (!m_viewsModel.AddView(packageId, name, definitions[static_cast<std::size_t>(index)].kind, id, error))
         {
             SetStatus(error);
             return;
@@ -447,7 +724,7 @@ namespace winrt::UveSysML2::implementation
         m_layout.SetActiveView(id);
         m_isDirty = true;
         RenderModel();
-        SetStatus(L"View created. Save the model and view layout to persist it.");
+        SetStatus(L"View created. Save the project and view layout to persist it.");
     }
 
     void MainWindow::OnViewSelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
@@ -473,13 +750,18 @@ namespace winrt::UveSysML2::implementation
             SetStatus(error);
             return false;
         }
+        if (!m_viewsModel.Save(ViewsAndViewpointsPath(path), error))
+        {
+            SetStatus(L"Main model saved, but its views companion could not be saved: " + error);
+            return false;
+        }
         m_isDirty = false;
         if (!m_layout.Save(path, error))
         {
             SetStatus(L"Model saved, but view layout could not be saved: " + error);
             return false;
         }
-        SetStatus(L"Saved " + path.filename().wstring() + L" and its view layout.");
+        SetStatus(L"Saved " + path.filename().wstring() + L", ViewsAndViewpoints.sysml, and its view layout.");
         return true;
     }
 
@@ -496,7 +778,7 @@ namespace winrt::UveSysML2::implementation
             SetStatus(error);
             return false;
         }
-        SetStatus(L"View layout saved separately from the SysML source.");
+        SetStatus(L"View layout saved separately from the SysML source and companion view model.");
         return true;
     }
 
@@ -526,80 +808,63 @@ namespace winrt::UveSysML2::implementation
         });
         if (found == m_model.Elements().end()) return;
         m_selectedElementId = elementId;
-        RightPaneTabs().SelectedIndex(1);
         RenderProperties();
     }
 
     void MainWindow::RenderProperties()
     {
-        PropertiesPanel().Children().Clear();
         auto const element = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [this](uve::ModelElement const& candidate)
         {
             return candidate.id == m_selectedElementId;
         });
         if (element == m_model.Elements().end())
         {
-            TextBlock prompt;
-            prompt.Text(L"Select a model element to inspect its properties.");
-            prompt.TextWrapping(TextWrapping::Wrap);
-            PropertiesPanel().Children().Append(prompt);
+            PropertiesEditor().Text(L"");
+            PropertiesEditor().IsEnabled(false);
             return;
         }
-
-        TextBlock heading;
-        heading.Text(hstring{ element->qualifiedName });
-        heading.FontSize(16.0);
-        heading.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
-        heading.TextWrapping(TextWrapping::Wrap);
-        PropertiesPanel().Children().Append(heading);
-
+        std::wstring text = L"# " + element->qualifiedName + L"\n";
         for (auto const& property : element->properties)
         {
-            StackPanel row;
-            row.Spacing(4.0);
-            if (property.type == uve::ModelPropertyType::Boolean)
-            {
-                ToggleSwitch editor;
-                editor.Header(box_value(hstring{ property.label }));
-                editor.IsOn(property.value == L"true");
-                auto const elementId = element->id;
-                auto const propertyKey = property.key;
-                editor.Toggled([this, elementId, propertyKey](IInspectable const& sender, RoutedEventArgs const&)
-                {
-                    ApplyPropertyEdit(elementId, propertyKey, sender.as<ToggleSwitch>().IsOn() ? L"true" : L"false");
-                });
-                row.Children().Append(editor);
-            }
-            else
-            {
-                TextBlock label;
-                label.Text(hstring{ property.label });
-                row.Children().Append(label);
-                if (property.editable)
-                {
-                    TextBox editor;
-                    editor.Text(hstring{ property.value });
-                    editor.HorizontalAlignment(HorizontalAlignment::Stretch);
-                    if (property.type == uve::ModelPropertyType::Reference) editor.PlaceholderText(L"Enter a type name");
-                    auto const elementId = element->id;
-                    auto const propertyKey = property.key;
-                    editor.LostFocus([this, elementId, propertyKey](IInspectable const& sender, RoutedEventArgs const&)
-                    {
-                        auto const text = sender.as<TextBox>().Text();
-                        ApplyPropertyEdit(elementId, propertyKey, std::wstring(text.c_str()));
-                    });
-                    row.Children().Append(editor);
-                }
-                else
-                {
-                    TextBlock value;
-                    value.Text(hstring{ property.value });
-                    value.TextWrapping(TextWrapping::Wrap);
-                    row.Children().Append(value);
-                }
-            }
-            PropertiesPanel().Children().Append(row);
+            text += property.key + L"=" + property.value;
+            if (!property.editable) text += L"  # read-only";
+            text += L"\n";
         }
+        PropertiesEditor().IsEnabled(true);
+        PropertiesEditor().Text(hstring{ text });
+    }
+
+    void MainWindow::OnApplyPropertiesClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        auto const element = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [this](uve::ModelElement const& candidate)
+            { return candidate.id == m_selectedElementId; });
+        if (element == m_model.Elements().end())
+        {
+            SetStatus(L"Select a model element before applying property text.");
+            return;
+        }
+        auto const input = std::wstring(PropertiesEditor().Text().c_str());
+        std::vector<std::pair<std::wstring, std::wstring>> edits;
+        std::size_t start = input.find(L'\n');
+        if (start == std::wstring::npos) start = 0;
+        else ++start;
+        while (start < input.size())
+        {
+            auto end = input.find(L'\n', start);
+            if (end == std::wstring::npos) end = input.size();
+            auto const line = input.substr(start, end - start);
+            auto const separator = line.find(L'=');
+            if (separator != std::wstring::npos && (separator == 0 || line[separator - 1] != L' '))
+            {
+                auto const key = line.substr(0, separator);
+                auto const property = std::find_if(element->properties.begin(), element->properties.end(), [&key](uve::ModelProperty const& candidate)
+                    { return candidate.key == key; });
+                if (property != element->properties.end() && property->editable)
+                    edits.emplace_back(key, line.substr(separator + 1));
+            }
+            start = end + 1;
+        }
+        for (auto const& [key, value] : edits) ApplyPropertyEdit(m_selectedElementId, key, value);
     }
 
     void MainWindow::ApplyPropertyEdit(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value)
@@ -625,9 +890,9 @@ namespace winrt::UveSysML2::implementation
     void MainWindow::RenderModel()
     {
         m_isUpdatingUI = true;
-        auto const active = std::find_if(m_model.Views().begin(), m_model.Views().end(), [this](uve::ModelView const& view)
+        auto const active = std::find_if(m_viewsModel.Views().begin(), m_viewsModel.Views().end(), [this](uve::ModelView const& view)
             { return view.id == m_layout.ActiveView(); });
-        auto const rules = active == m_model.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
+        auto const rules = active == m_viewsModel.Views().end() ? nullptr : &uve::RulesFor(active->viewpoint);
         bool const canConnectPorts = rules && rules->allowPortConnections;
         ViewSelector().Items().Clear();
         ComboBoxItem noView;
@@ -635,7 +900,7 @@ namespace winrt::UveSysML2::implementation
         noView.Tag(box_value(hstring{}));
         ViewSelector().Items().Append(noView);
         ViewSelector().SelectedItem(noView);
-        for (auto const& view : m_model.Views())
+        for (auto const& view : m_viewsModel.Views())
         {
             ComboBoxItem item;
             item.Content(box_value(hstring{ view.name + L" (" + uve::RulesFor(view.viewpoint).name + L")" }));
@@ -643,11 +908,11 @@ namespace winrt::UveSysML2::implementation
             ViewSelector().Items().Append(item);
             if (view.id == m_layout.ActiveView()) ViewSelector().SelectedItem(item);
         }
-        AddPackageButton().IsEnabled(!rules);
-        AddPartButton().IsEnabled(!rules || rules->allowPart);
-        AddPortButton().IsEnabled(true);
-        AddActionFlowButton().IsEnabled(!rules || rules->allowActionFlow);
-        AddActionParameterButton().IsEnabled(!rules || rules->allowActionParameter);
+        AddPackageTool().Opacity(!rules ? 1.0 : 0.45);
+        AddPartTool().Opacity(!rules || rules->allowPart ? 1.0 : 0.45);
+        AddPortTool().Opacity(1.0);
+        AddActionFlowTool().Opacity(!rules || rules->allowActionFlow ? 1.0 : 0.45);
+        AddActionParameterTool().Opacity(!rules || rules->allowActionParameter ? 1.0 : 0.45);
         auto included = [rules, canConnectPorts](uve::ModelElementKind kind)
         {
             if (kind == uve::ModelElementKind::ViewDefinition || kind == uve::ModelElementKind::ViewpointDefinition ||

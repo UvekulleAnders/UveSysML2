@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "MainWindow.g.h"
+#include "ModelEditCommands.h"
 #include "SysMLModel.h"
 #include "ViewLayout.h"
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
@@ -17,6 +18,13 @@ namespace winrt::UveSysML2::implementation
         void OnSaveAsClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAboutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddPackageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddPartClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddActionFlowClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddPortClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddActionParameterClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnAddViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnApplyPropertiesClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnCreateViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnViewSelectionChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnExplorerSelectionChanged(winrt::Microsoft::UI::Xaml::Controls::TreeView const&, winrt::Microsoft::UI::Xaml::Controls::TreeViewSelectionChangedEventArgs const&);
@@ -27,6 +35,8 @@ namespace winrt::UveSysML2::implementation
     private:
         void RenderModel();
         void RenderProperties();
+        void CreateProjectFiles(std::filesystem::path const& path);
+        void ApplyToolDrop(uve::DropKind kind);
         void ConfigureDragSource(winrt::Microsoft::UI::Xaml::UIElement const& source, std::wstring const& kind, std::wstring const& id);
         void ConfigureDropTarget(winrt::Microsoft::UI::Xaml::UIElement const& target, std::wstring const& id, bool canvas);
         void HandleDrop(std::wstring const& targetId, bool canvas, winrt::Windows::Foundation::Point const& point);
@@ -37,6 +47,7 @@ namespace winrt::UveSysML2::implementation
         void SetStatus(std::wstring const& text);
 
         uve::SysMLModel m_model;
+        uve::SysMLModel m_viewsModel;
         uve::ViewLayout m_layout;
         Microsoft::UI::Xaml::FrameworkElement m_draggedElement{ nullptr };
         std::wstring m_dragSourceKind;

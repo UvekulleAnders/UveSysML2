@@ -279,7 +279,33 @@ namespace uve
 
 	bool SysMLModel::AddView(ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error)
 	{
+		auto name = std::wstring(L"View_1");
+		for (std::size_t n = 2; std::any_of(m_views.begin(), m_views.end(), [&name](ModelView const& view) { return view.name == name; }); ++n)
+			name = L"View_" + std::to_wstring(n);
+		return AddView(m_rootPackageId, name, viewpoint, viewId, error);
+	}
+
+	bool SysMLModel::AddView(std::wstring const& packageId, std::wstring const& name, ViewpointKind viewpoint, std::wstring& viewId, std::wstring& error)
+	{
 		viewId.clear();
+		if (!IsSimpleName(name))
+		{
+			error = L"View names must be simple SysML identifiers (letters, digits, or underscores).";
+			return false;
+		}
+		auto const package = std::find_if(m_elements.begin(), m_elements.end(), [&packageId](ModelElement const& element)
+			{ return element.id == packageId && element.kind == ModelElementKind::Package; });
+		if (package == m_elements.end() || IsBuiltinLibrary(m_source, *package))
+		{
+			error = L"Select an editable package to add the view to.";
+			return false;
+		}
+		if (std::any_of(m_elements.begin(), m_elements.end(), [&packageId, &name](ModelElement const& element)
+			{ return element.parentId == packageId && element.name == name; }))
+		{
+			error = L"An element with that name already exists in the selected package.";
+			return false;
+		}
 		auto const& definitions = ViewDefinitions();
 		auto const definition = std::find_if(definitions.begin(), definitions.end(), [viewpoint](ViewDefinition const& entry)
 			{ return entry.kind == viewpoint; });
@@ -298,10 +324,6 @@ namespace uve
 			error = L"An existing UveViewpoints package conflicts with the built-in viewpoint definitions.";
 			return false;
 		}
-		auto const tokens = Tokenize(m_source);
-		std::wstring name = L"View_1";
-		for (std::size_t n = 2; std::any_of(tokens.begin(), tokens.end(), [&name](Token const& token) { return token.text == name; }); ++n)
-			name = L"View_" + std::to_wstring(n);
 		auto const previous = m_source;
 		auto identityCheck = m_source;
 		if (!hasLibrary && !EnsureIdentityDefinition(identityCheck))
@@ -309,17 +331,52 @@ namespace uve
 			error = L"UveElementIdentity conflicts with the identity metadata definition.";
 			return false;
 		}
-		std::wstring text;
-		std::vector<std::wstring> allocated;
 		if (!hasLibrary)
 		{
-			text += ViewpointLibrary();
+			auto text = ViewpointLibrary();
+			std::vector<std::wstring> allocated;
 			text.insert(text.find(L'\n') + 1, L"        " + UniqueIdAttribute(m_source, allocated) + L"\n");
+			InsertIntoPackage(text);
+			if (m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
+				m_source.insert(0, IdentityDefinition());
+			Parse();
 		}
-		text += L"    view " + name + L" : UveViewpoints::" + definition->name + L";\n";
-		InsertIntoPackage(text);
-		if (!hasLibrary && m_source.compare(0, IdentityDefinition().size(), IdentityDefinition()) != 0)
-			m_source.insert(0, IdentityDefinition());
+		auto const currentPackage = std::find_if(m_elements.begin(), m_elements.end(), [&packageId](ModelElement const& element)
+			{ return element.id == packageId && element.kind == ModelElementKind::Package; });
+		if (currentPackage == m_elements.end())
+		{
+			m_source = previous;
+			Parse();
+			error = L"Could not locate the selected package.";
+			return false;
+		}
+		auto const packageTokens = Tokenize(m_source);
+		auto const packageName = std::find_if(packageTokens.begin(), packageTokens.end(), [&currentPackage](Token const& token) { return token.begin == currentPackage->sourceNameStart; });
+		if (packageName == packageTokens.end())
+		{
+			error = L"Could not locate the selected package.";
+			return false;
+		}
+		auto open = std::find_if(packageName + 1, packageTokens.end(), [](Token const& token) { return token.text == L"{" || token.text == L";" || token.text == L"}"; });
+		if (open == packageTokens.end() || open->text != L"{")
+		{
+			error = L"The selected package must have a body before a view can be added.";
+			return false;
+		}
+		std::size_t depth{};
+		auto close = open;
+		for (; close != packageTokens.end(); ++close)
+		{
+			if (close->text == L"{") ++depth;
+			else if (close->text == L"}" && --depth == 0) break;
+		}
+		if (close == packageTokens.end())
+		{
+			error = L"The selected package has an unclosed body.";
+			return false;
+		}
+		auto insertion = L"\n        view " + name + L" : UveViewpoints::" + definition->name + L";\n";
+		m_source.insert(close->begin, insertion);
 		Parse();
 		auto const created = std::find_if(m_views.begin(), m_views.end(), [&name, viewpoint](ModelView const& view)
 			{ return view.name == name && view.viewpoint == viewpoint; });
@@ -331,6 +388,67 @@ namespace uve
 			return false;
 		}
 		viewId = created->id;
+		return true;
+	}
+
+	bool SysMLModel::EnsurePackagePath(std::wstring const& qualifiedPackageName, std::wstring& packageId, std::wstring& error)
+	{
+		packageId.clear();
+		auto const separator = qualifiedPackageName.find(L'.');
+		auto const rootName = qualifiedPackageName.substr(0, separator);
+		auto root = std::find_if(m_elements.begin(), m_elements.end(), [&rootName](ModelElement const& element)
+			{ return element.kind == ModelElementKind::Package && element.parentId.empty() && element.name == rootName; });
+		if (root == m_elements.end())
+		{
+			auto const existingRoot = std::find_if(m_elements.begin(), m_elements.end(), [](ModelElement const& element)
+				{ return element.kind == ModelElementKind::Package && element.parentId.empty(); });
+			if (existingRoot != m_elements.end())
+			{
+				auto const existingRootId = existingRoot->id;
+				std::vector<std::pair<std::wstring, std::wstring>> changes;
+				if (!SetProperty(existingRootId, L"name", rootName, changes, error)) return false;
+				root = std::find_if(m_elements.begin(), m_elements.end(), [&rootName](ModelElement const& element)
+					{ return element.kind == ModelElementKind::Package && element.parentId.empty() && element.name == rootName; });
+			}
+			else
+			{
+				error = L"A root package is required to mirror package paths.";
+				return false;
+			}
+		}
+		if (root == m_elements.end()) return false;
+		packageId = root->id;
+		if (separator == std::wstring::npos) return true;
+		std::size_t start = separator + 1;
+		while (start < qualifiedPackageName.size())
+		{
+			auto const end = qualifiedPackageName.find(L'.', start);
+			auto const name = qualifiedPackageName.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
+			auto child = std::find_if(m_elements.begin(), m_elements.end(), [&packageId, &name](ModelElement const& element)
+				{ return element.kind == ModelElementKind::Package && element.parentId == packageId && element.name == name; });
+			if (child == m_elements.end())
+			{
+				std::vector<std::wstring> previousIds;
+				for (auto const& element : m_elements) previousIds.push_back(element.id);
+				if (!AddPackage(packageId, error)) return false;
+				auto generated = std::find_if(m_elements.begin(), m_elements.end(), [&packageId, &previousIds](ModelElement const& element)
+					{ return element.kind == ModelElementKind::Package && element.parentId == packageId &&
+						std::find(previousIds.begin(), previousIds.end(), element.id) == previousIds.end(); });
+				if (generated == m_elements.end())
+				{
+					error = L"Could not create a mirrored package.";
+					return false;
+				}
+				std::vector<std::pair<std::wstring, std::wstring>> changes;
+				if (!SetProperty(generated->id, L"name", name, changes, error)) return false;
+				child = std::find_if(m_elements.begin(), m_elements.end(), [&packageId, &name](ModelElement const& element)
+					{ return element.kind == ModelElementKind::Package && element.parentId == packageId && element.name == name; });
+			}
+			if (child == m_elements.end()) return false;
+			packageId = child->id;
+			if (end == std::wstring::npos) break;
+			start = end + 1;
+		}
 		return true;
 	}
 
@@ -1190,8 +1308,8 @@ namespace uve
 			auto const& definitions = ViewDefinitions();
 			auto const definition = std::find_if(definitions.begin(), definitions.end(), [&tokens, nameIndex](ViewDefinition const& candidate)
 				{ return candidate.name == tokens[nameIndex + 5].text; });
-			auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this, &parentId](ModelElement const& element)
-				{ return element.parentId == parentId && IsBuiltinLibrary(m_source, element); });
+			auto const library = std::find_if(m_elements.begin(), m_elements.end(), [this](ModelElement const& element)
+				{ return IsBuiltinLibrary(m_source, element); });
 			if (definition == definitions.end() || library == m_elements.end())
 			{
 				m_diagnostics.push_back(L"Unsupported view definition for " + tokens[nameIndex].text + L".");
