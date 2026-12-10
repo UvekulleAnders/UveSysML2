@@ -1,4 +1,0 @@
-SysMLModelTests 8 0.0123191
-SysMLCoreBoundaryTests 9 0.00133539
-ViewpointBoundaryTests 9 0.000874322
----

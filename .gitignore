@@ -41,3 +41,5 @@ ipch/
 [Tt]est[Rr]esult*/
 [Bb]uild[Ll]og.*
 /tests/build/CMakeFiles/e1ca270e7d4c7b5852d81457ef258b7a
+/tests/build/Testing/Temporary/CTestCostData.txt
+/tests/build/Testing/Temporary/LastTest.log
