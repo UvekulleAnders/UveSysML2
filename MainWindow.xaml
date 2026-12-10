@@ -37,63 +37,66 @@
             <MenuBarItem Title="View">
                 <MenuFlyoutItem Text="Create view" Click="OnCreateViewClicked" />
                 <MenuFlyoutItem Text="Save view layout" Click="OnSaveViewClicked" />
+                <MenuFlyoutSeparator />
+                <MenuFlyoutItem Text="Properties" Click="OnPropertiesPanelToggleClicked" />
+                <MenuFlyoutItem Text="Toolbox" Click="OnToolboxPanelToggleClicked" />
             </MenuBarItem>
             <MenuBarItem Title="Help">
                 <MenuFlyoutItem Text="About" Click="OnAboutClicked" />
             </MenuBarItem>
         </MenuBar>
 
-        <Grid Grid.Row="1">
+        <Grid x:Name="DockRoot" Grid.Row="1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="240" />
+                <ColumnDefinition x:Name="DockLeftColumn" Width="0" />
                 <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="260" />
+                <ColumnDefinition x:Name="DockRightColumn" Width="280" />
             </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition x:Name="DockTopRow" Height="0" />
+                <RowDefinition Height="*" />
+                <RowDefinition x:Name="DockBottomRow" Height="0" />
+            </Grid.RowDefinitions>
 
-            <Border Grid.Column="0" Padding="12" BorderBrush="#FFD6D6D6" BorderThickness="0,0,1,0">
+            <Border Grid.Column="0" Grid.Row="1" Padding="12" BorderBrush="#FFD6D6D6" BorderThickness="0,0,1,0">
                 <StackPanel Spacing="8">
                     <TextBlock Text="Model Explorer" FontSize="18" FontWeight="SemiBold" />
                     <TreeView x:Name="ModelExplorer" SelectionMode="Single" SelectionChanged="OnExplorerSelectionChanged">
-                        <TreeView.ItemTemplate>
-                            <DataTemplate>
-                                <ContentPresenter Content="{Binding Content}" />
-                            </DataTemplate>
-                        </TreeView.ItemTemplate>
+                        <TreeView.ItemTemplate><DataTemplate><ContentPresenter Content="{Binding Content}" /></DataTemplate></TreeView.ItemTemplate>
                     </TreeView>
                 </StackPanel>
             </Border>
 
-            <Border Grid.Column="1" Background="#FFF6F8FA">
+            <StackPanel x:Name="DockLeftHost" Grid.Column="1" Grid.Row="1" Orientation="Vertical" />
+            <Border x:Name="DockCenter" Grid.Column="2" Grid.Row="1" Background="#FFF6F8FA" AllowDrop="True" DragOver="OnDockTargetDragOver" Drop="OnDockCenterDrop">
                 <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                     <StackPanel Spacing="4" Margin="8">
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <ComboBox x:Name="ViewSelector" Header="View" MinWidth="180" SelectionChanged="OnViewSelectionChanged" />
                             <ComboBox x:Name="ViewpointSelector" Header="Viewpoint for new view" MinWidth="190" />
                         </StackPanel>
-                        <ScrollViewer MaxHeight="100" VerticalScrollBarVisibility="Auto">
-                            <TextBlock x:Name="ViewNotice" TextWrapping="Wrap" />
-                        </ScrollViewer>
+                        <ScrollViewer MaxHeight="100" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="ViewNotice" TextWrapping="Wrap" /></ScrollViewer>
                     </StackPanel>
                     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                         <Canvas x:Name="DiagramCanvas" Width="1600" Height="1100" Background="Transparent" />
                     </ScrollViewer>
                 </Grid>
             </Border>
+            <StackPanel x:Name="DockRightHost" Grid.Column="3" Grid.Row="1" Orientation="Vertical" />
+            <StackPanel x:Name="DockTopHost" Grid.Column="1" Grid.ColumnSpan="3" Grid.Row="0" Orientation="Horizontal" />
+            <StackPanel x:Name="DockBottomHost" Grid.Column="1" Grid.ColumnSpan="3" Grid.Row="2" Orientation="Horizontal" />
 
-            <Border Grid.Column="2" BorderBrush="#FFD6D6D6" BorderThickness="1,0,0,0" Padding="12">
+            <Border x:Name="ToolboxPanel" Visibility="Collapsed" BorderBrush="#FFD6D6D6" BorderThickness="1" Padding="12" Background="White">
                 <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid x:Name="ToolboxTitleBar" Background="#FFE8EDF2" Padding="6" AllowDrop="True" DragOver="OnDockTargetDragOver" Drop="OnToolboxTitleDrop">
+                        <TextBlock Text="Toolbox — drag to dock" FontWeight="SemiBold" />
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="Toolbox — drag onto an owner or view" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="Drag onto an owner or view" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <Border x:Name="AddPackageTool" Padding="8" Background="#FFEAF1F8" CornerRadius="4"><TextBlock Text="Package" /></Border>
                             <Border x:Name="AddPartTool" Padding="8" Background="#FFEAF1F8" CornerRadius="4"><TextBlock Text="Part (definition and usage)" /></Border>
                             <Border x:Name="AddPortTool" Padding="8" Background="#FFEAF1F8" CornerRadius="4"><TextBlock Text="Port" /></Border>
@@ -102,12 +105,26 @@
                             <TextBlock Text="Connect two ports in Static structure or Behaviour views to create an interface." TextWrapping="Wrap" />
                         </StackPanel>
                     </ScrollViewer>
-                    <Border Grid.Row="1" BorderBrush="#FFD6D6D6" BorderThickness="0,1,0,1" Padding="0,8">
-                        <TextBlock Text="Properties editor" FontWeight="SemiBold" />
-                    </Border>
-                    <TextBox x:Name="PropertiesEditor" Grid.Row="2" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" PlaceholderText="Select an element to edit properties as key=value lines." />
                 </Grid>
             </Border>
+            <Border x:Name="PropertiesPanel" Visibility="Collapsed" BorderBrush="#FFD6D6D6" BorderThickness="1" Padding="12" Background="White">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid x:Name="PropertiesTitleBar" Background="#FFE8EDF2" Padding="6" AllowDrop="True" DragOver="OnDockTargetDragOver" Drop="OnPropertiesTitleDrop">
+                        <TextBlock Text="Properties — drag to dock" FontWeight="SemiBold" />
+                    </Grid>
+                    <TextBox x:Name="PropertiesEditor" Grid.Row="1" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" PlaceholderText="Select an element to edit properties as key=value lines." />
+                </Grid>
+            </Border>
+
+            <Grid x:Name="DockTargets" Grid.Column="1" Grid.ColumnSpan="3" Grid.Row="1" Grid.RowSpan="1" IsHitTestVisible="False" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="*" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                <Border Grid.Column="1" Grid.Row="0" Margin="8" Background="#CC0078D4" CornerRadius="6" AllowDrop="True" IsHitTestVisible="True" DragOver="OnDockTargetDragOver" Drop="OnDockTopDrop"><TextBlock Text="Dock Top" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" /></Border>
+                <Border Grid.Column="0" Grid.Row="1" Margin="8" Background="#CC0078D4" CornerRadius="6" AllowDrop="True" IsHitTestVisible="True" DragOver="OnDockTargetDragOver" Drop="OnDockLeftDrop"><TextBlock Text="Dock Left" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" /></Border>
+                <Border Grid.Column="2" Grid.Row="1" Margin="8" Background="#CC0078D4" CornerRadius="6" AllowDrop="True" IsHitTestVisible="True" DragOver="OnDockTargetDragOver" Drop="OnDockRightDrop"><TextBlock Text="Dock Right" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" /></Border>
+                <Border Grid.Column="1" Grid.Row="2" Margin="8" Background="#CC0078D4" CornerRadius="6" AllowDrop="True" IsHitTestVisible="True" DragOver="OnDockTargetDragOver" Drop="OnDockBottomDrop"><TextBlock Text="Dock Bottom" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="White" /></Border>
+            </Grid>
         </Grid>
 
         <Border Grid.Row="2" Padding="8,4" BorderBrush="#FFD6D6D6" BorderThickness="0,1,0,0">

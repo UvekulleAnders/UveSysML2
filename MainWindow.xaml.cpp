@@ -6,6 +6,7 @@
 #include <commdlg.h>
 #include <shobjidl.h>
 #include <winrt/Microsoft.UI.Input.h>
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Text.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.h>
@@ -250,6 +251,12 @@ namespace winrt::UveSysML2::implementation
         ViewpointSelector().SelectedIndex(0);
         m_model.NewModel();
         m_viewsModel.NewModel();
+        ConfigureDockPanelDrag(ToolboxTitleBar(), L"toolbox");
+        ConfigureDockPanelDrag(PropertiesTitleBar(), L"properties");
+        uint32_t panelIndex{};
+        if (DockRoot().Children().IndexOf(ToolboxPanel(), panelIndex)) DockRoot().Children().RemoveAt(panelIndex);
+        if (DockRoot().Children().IndexOf(PropertiesPanel(), panelIndex)) DockRoot().Children().RemoveAt(panelIndex);
+        RefreshDockLayout();
         RenderModel();
     }
 
@@ -774,6 +781,101 @@ namespace winrt::UveSysML2::implementation
     {
         SaveView();
     }
+
+    bool MainWindow::IsPanelVisible(std::wstring const& panelName) const
+    {
+        return panelName == L"properties" ? m_propertiesVisible : m_toolboxVisible;
+    }
+
+    void MainWindow::ConfigureDockPanelDrag(UIElement const& titleBar, std::wstring const& panelName)
+    {
+        titleBar.CanDrag(true);
+        titleBar.DragStarting([this, panelName](UIElement const&, DragStartingEventArgs const& args)
+        {
+            m_dockingPanel = panelName;
+            DockTargets().Visibility(Visibility::Visible);
+            DockTargets().IsHitTestVisible(true);
+            args.Data().SetText(L"UveSysML2 dock panel");
+            args.AllowedOperations(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+        });
+        titleBar.DropCompleted([this](UIElement const&, DropCompletedEventArgs const&)
+        {
+            DockTargets().Visibility(Visibility::Collapsed);
+            DockTargets().IsHitTestVisible(false);
+            m_dockingPanel.clear();
+        });
+    }
+
+    void MainWindow::SetPanelVisible(std::wstring const& panelName, bool visible)
+    {
+        if (panelName == L"properties") m_propertiesVisible = visible;
+        else m_toolboxVisible = visible;
+        RefreshDockLayout();
+    }
+
+    void MainWindow::RefreshDockLayout()
+    {
+        DockLeftHost().Children().Clear();
+        DockRightHost().Children().Clear();
+        DockTopHost().Children().Clear();
+        DockBottomHost().Children().Clear();
+        auto addPanel = [this](std::wstring const& panelName, FrameworkElement const& panel, std::wstring const& position)
+        {
+            if (!IsPanelVisible(panelName))
+            {
+                panel.Visibility(Visibility::Collapsed);
+                return;
+            }
+            panel.Visibility(Visibility::Visible);
+            panel.Width(position == L"left" || position == L"right" ? 280.0 : NAN);
+            panel.Height(position == L"top" || position == L"bottom" ? 180.0 : NAN);
+            if (position == L"left") DockLeftHost().Children().Append(panel);
+            else if (position == L"top") DockTopHost().Children().Append(panel);
+            else if (position == L"bottom") DockBottomHost().Children().Append(panel);
+            else DockRightHost().Children().Append(panel);
+        };
+        addPanel(L"toolbox", ToolboxPanel(), m_toolboxDock);
+        addPanel(L"properties", PropertiesPanel(), m_propertiesDock);
+        DockLeftColumn().Width(DockLeftHost().Children().Size() ? GridLength{ 280, GridUnitType::Pixel } : GridLength{ 0, GridUnitType::Pixel });
+        DockRightColumn().Width(DockRightHost().Children().Size() ? GridLength{ 280, GridUnitType::Pixel } : GridLength{ 0, GridUnitType::Pixel });
+        DockTopRow().Height(DockTopHost().Children().Size() ? GridLength{ 180, GridUnitType::Pixel } : GridLength{ 0, GridUnitType::Pixel });
+        DockBottomRow().Height(DockBottomHost().Children().Size() ? GridLength{ 180, GridUnitType::Pixel } : GridLength{ 0, GridUnitType::Pixel });
+    }
+
+    void MainWindow::OnPropertiesPanelToggleClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        SetPanelVisible(L"properties", !m_propertiesVisible);
+    }
+
+    void MainWindow::OnToolboxPanelToggleClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        SetPanelVisible(L"toolbox", !m_toolboxVisible);
+    }
+
+    void MainWindow::OnDockTargetDragOver(IInspectable const&, DragEventArgs const& args)
+    {
+        if (m_dockingPanel.empty()) return;
+        args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+        args.Handled(true);
+    }
+
+    void MainWindow::DockPanel(std::wstring const& panelName, std::wstring const& position)
+    {
+        if (panelName == L"properties") m_propertiesDock = position;
+        else if (panelName == L"toolbox") m_toolboxDock = position;
+        RefreshDockLayout();
+        DockTargets().Visibility(Visibility::Collapsed);
+        DockTargets().IsHitTestVisible(false);
+        m_dockingPanel.clear();
+    }
+
+    void MainWindow::OnDockCenterDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"right"); }
+    void MainWindow::OnDockTopDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"top"); }
+    void MainWindow::OnDockLeftDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"left"); }
+    void MainWindow::OnDockRightDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"right"); }
+    void MainWindow::OnDockBottomDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"bottom"); }
+    void MainWindow::OnToolboxTitleDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"right"); }
+    void MainWindow::OnPropertiesTitleDrop(IInspectable const&, DragEventArgs const&) { DockPanel(m_dockingPanel, L"right"); }
 
     void MainWindow::OnCreateViewClicked(IInspectable const&, RoutedEventArgs const&)
     {

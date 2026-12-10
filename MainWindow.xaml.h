@@ -5,6 +5,7 @@
 #include "SysMLModel.h"
 #include "ViewLayout.h"
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
 
 namespace winrt::UveSysML2::implementation
 {
@@ -17,6 +18,16 @@ namespace winrt::UveSysML2::implementation
         void OnSaveClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveAsClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnSaveViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnPropertiesPanelToggleClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnToolboxPanelToggleClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnDockTargetDragOver(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnDockCenterDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnDockTopDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnDockLeftDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnDockRightDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnDockBottomDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnToolboxTitleDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
+        void OnPropertiesTitleDrop(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::DragEventArgs const&);
         void OnAboutClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAddPackageClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnAddPartClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
@@ -48,6 +59,11 @@ namespace winrt::UveSysML2::implementation
         bool SaveModel(bool saveAs);
         bool SaveView();
         void SetStatus(std::wstring const& text);
+        void ConfigureDockPanelDrag(winrt::Microsoft::UI::Xaml::UIElement const& titleBar, std::wstring const& panelName);
+        void DockPanel(std::wstring const& panelName, std::wstring const& position);
+        void RefreshDockLayout();
+        bool IsPanelVisible(std::wstring const& panelName) const;
+        void SetPanelVisible(std::wstring const& panelName, bool visible);
 
         uve::SysMLModel m_model;
         uve::SysMLModel m_viewsModel;
@@ -65,6 +81,11 @@ namespace winrt::UveSysML2::implementation
         bool m_isDirty{};
         bool m_isUpdatingUI{};
         bool m_resetExplorerExpansion{};
+        bool m_propertiesVisible{ true };
+        bool m_toolboxVisible{ true };
+        std::wstring m_dockingPanel;
+        std::wstring m_propertiesDock{ L"right" };
+        std::wstring m_toolboxDock{ L"right" };
     };
 }
 
