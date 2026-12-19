@@ -20,6 +20,7 @@
             <MenuBarItem Title="File">
                 <MenuFlyoutItem Text="New…" Click="OnNewClicked" />
                 <MenuFlyoutItem Text="Open…" Click="OnOpenClicked" />
+                <MenuFlyoutSubItem x:Name="RecentProjectsMenu" Text="Recent Projects" />
                 <MenuFlyoutSeparator />
                 <MenuFlyoutItem Text="Save" Click="OnSaveClicked" />
                 <MenuFlyoutItem Text="Save As…" Click="OnSaveAsClicked" />
@@ -82,6 +83,19 @@
                     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                         <Canvas x:Name="DiagramCanvas" Width="1600" Height="1100" Background="Transparent" />
                     </ScrollViewer>
+                    <Grid x:Name="ProjectSelectionView" Grid.RowSpan="2" Background="#FFF6F8FA" Padding="24">
+                        <StackPanel Spacing="12" MaxWidth="520" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <TextBlock Text="Select project" FontSize="24" FontWeight="SemiBold" />
+                            <TextBlock Text="Choose a project or create a new one." TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="New" Click="OnInitialViewNewClicked" />
+                                <Button Content="Open existing" Click="OnInitialViewOpenClicked" />
+                            </StackPanel>
+                            <TextBlock Text="Recent projects" FontSize="16" FontWeight="SemiBold" />
+                            <StackPanel x:Name="RecentProjectsList" Spacing="6" />
+                            <TextBlock x:Name="NoRecentProjectsText" Text="No recent projects." Foreground="#FF666666" />
+                        </StackPanel>
+                    </Grid>
                 </Grid>
             </Border>
             <StackPanel x:Name="DockRightHost" Grid.Column="3" Grid.Row="1" Orientation="Vertical" />

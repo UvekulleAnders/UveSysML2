@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +49,7 @@ namespace uve
 		std::vector<ModelProperty> properties;
 		std::wstring visibility{ L"public" };
 		bool inherited{};
+		std::filesystem::path sourcePath;
 	};
 
 	struct ModelImport
@@ -60,6 +62,8 @@ namespace uve
 		bool resolved{};
 		std::vector<std::wstring> resolvedIds;
 		std::wstring diagnostic;
+		std::filesystem::path sourcePath;
+		std::vector<std::wstring> resolvedNames;
 	};
 
 	struct ModelFlow
@@ -86,7 +90,9 @@ namespace uve
 		bool LoadText(std::wstring source);
 		bool Open(std::filesystem::path const& path, std::wstring& error);
 		bool Save(std::filesystem::path const& path, std::wstring& error);
+		bool SaveNew(std::filesystem::path const& path, std::wstring& error);
 		bool Save(std::wstring& error);
+		bool AddNamespaceImport(std::wstring const& packageName, std::wstring& error);
 		bool AddPart();
 		bool AddActionFlow();
 		bool AddToPackage(std::wstring const& ownerId, bool actionFlow, std::wstring& error);
@@ -112,7 +118,17 @@ namespace uve
 		std::vector<std::wstring> const& Diagnostics() const noexcept;
 
 	private:
+		struct ImportedFile
+		{
+			std::wstring target;
+			std::filesystem::path path;
+			std::shared_ptr<SysMLModel> model;
+			std::wstring error;
+		};
+
 		void Parse();
+		void FindElementOwners(std::wstring const& id, std::vector<SysMLModel*>& owners);
+		SysMLModel* FindMutableOwner(std::wstring const& id, std::wstring& error);
 		void InsertIntoPackage(std::wstring const& text);
 		bool InsertOwnedElement(std::wstring const& ownerId, ModelElementKind kind, std::wstring const& declaration, std::wstring const& name, std::wstring& error);
 		std::wstring UniqueName(std::wstring const& prefix, ModelElementKind kind) const;
@@ -127,5 +143,9 @@ namespace uve
 		std::vector<ModelFlow> m_flows;
 		std::vector<ModelInterface> m_interfaces;
 		std::vector<std::wstring> m_diagnostics;
+		std::vector<ImportedFile> m_importedFiles;
+		std::wstring m_savedSource;
+		std::string m_savedBytes;
+		bool m_hasSavedSource{};
 	};
 }

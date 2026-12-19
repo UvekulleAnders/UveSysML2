@@ -143,6 +143,8 @@
     <ClInclude Include="ViewpointRules.h" />
     <ClInclude Include="ModelEditCommands.h" />
     <ClInclude Include="ViewLayout.h" />
+    <ClInclude Include="RecentProjects.h" />
+    <ClInclude Include="ProjectWorkspace.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -169,6 +171,8 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="ViewLayout.cpp" />
+    <ClCompile Include="RecentProjects.cpp" />
+    <ClCompile Include="ProjectWorkspace.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>

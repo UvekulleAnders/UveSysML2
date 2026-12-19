@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "ViewLayout.h"
+#include "SysMLPlatform.h"
 
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -183,6 +184,53 @@ namespace uve
 				return false;
 			}
 			return true;
+		}
+		catch (winrt::hresult_error const& exception)
+		{
+			error = exception.message().c_str();
+			return false;
+		}
+		catch (std::exception const& exception)
+		{
+			error = winrt::to_hstring(exception.what()).c_str();
+			return false;
+		}
+	}
+
+	bool ViewLayout::SaveNew(std::filesystem::path const& modelPath, std::wstring& error) const
+	{
+		if (modelPath.empty())
+		{
+			error = L"A model path is required for a new view layout.";
+			return false;
+		}
+		try
+		{
+			using namespace winrt::Windows::Data::Json;
+			JsonObject root;
+			root.Insert(L"version", JsonValue::CreateNumberValue(2));
+			root.Insert(L"activeView", JsonValue::CreateStringValue(winrt::hstring(m_activeView)));
+			JsonArray views;
+			for (auto const& [viewId, positions] : m_views)
+			{
+				JsonObject view;
+				view.Insert(L"id", JsonValue::CreateStringValue(winrt::hstring(viewId)));
+				JsonArray elements;
+				for (auto const& [id, position] : positions)
+				{
+					JsonObject entry;
+					entry.Insert(L"id", JsonValue::CreateStringValue(winrt::hstring(id)));
+					entry.Insert(L"x", JsonValue::CreateNumberValue(position.x));
+					entry.Insert(L"y", JsonValue::CreateNumberValue(position.y));
+					elements.Append(entry);
+				}
+				view.Insert(L"elements", elements);
+				views.Append(view);
+			}
+			root.Insert(L"views", views);
+			auto const serialized = root.Stringify();
+			auto const bytes = EncodeUtf8(std::wstring(serialized.c_str()));
+			return platform::CreateNewFile(SidecarPath(modelPath), bytes, error);
 		}
 		catch (winrt::hresult_error const& exception)
 		{

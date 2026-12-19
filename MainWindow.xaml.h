@@ -4,6 +4,8 @@
 #include "ModelEditCommands.h"
 #include "SysMLModel.h"
 #include "ViewLayout.h"
+#include "RecentProjects.h"
+#include "ProjectWorkspace.h"
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
 
@@ -39,6 +41,8 @@ namespace winrt::UveSysML2::implementation
         void OnCreateViewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void OnViewSelectionChanged(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const&);
         void OnExplorerSelectionChanged(winrt::Microsoft::UI::Xaml::Controls::TreeView const&, winrt::Microsoft::UI::Xaml::Controls::TreeViewSelectionChangedEventArgs const&);
+        void OnInitialViewNewClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
+        void OnInitialViewOpenClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
 
         int32_t MyProperty();
         void MyProperty(int32_t value);
@@ -46,6 +50,7 @@ namespace winrt::UveSysML2::implementation
     private:
         void RenderModel();
         void RenderProperties();
+        void ShowNewDialog(bool createProjectByDefault);
         void CreateProjectFiles(std::filesystem::path const& path);
         void ShowAddView(std::wstring const& packageId);
         void ShowAddElement(std::wstring const& ownerId);
@@ -58,6 +63,11 @@ namespace winrt::UveSysML2::implementation
         void ApplyPropertyEdit(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value);
         bool SaveModel(bool saveAs);
         bool SaveView();
+        bool OpenProject(std::filesystem::path const& path);
+        bool RememberRecentProject(std::filesystem::path const& path);
+        void RefreshProjectSelectionView();
+        void RefreshRecentProjectsMenu();
+        void OnRecentProjectClicked(winrt::Windows::Foundation::IInspectable const&, winrt::Microsoft::UI::Xaml::RoutedEventArgs const&);
         void SetStatus(std::wstring const& text);
         void ConfigureDockPanelDrag(winrt::Microsoft::UI::Xaml::UIElement const& titleBar, std::wstring const& panelName);
         void DockPanel(std::wstring const& panelName, std::wstring const& position);
@@ -68,6 +78,7 @@ namespace winrt::UveSysML2::implementation
         uve::SysMLModel m_model;
         uve::SysMLModel m_viewsModel;
         uve::ViewLayout m_layout;
+        uve::RecentProjects m_recentProjects;
         Microsoft::UI::Xaml::FrameworkElement m_draggedElement{ nullptr };
         std::wstring m_dragSourceKind;
         std::wstring m_dragSourceId;

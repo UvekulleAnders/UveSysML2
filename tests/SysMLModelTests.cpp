@@ -2,6 +2,8 @@
 #include "ViewLayout.h"
 #include "ViewpointRules.h"
 #include "ModelEditCommands.h"
+#include "RecentProjects.h"
+#include "ProjectWorkspace.h"
 #include <winrt/base.h>
 #include <windows.h>
 
@@ -155,6 +157,141 @@ namespace
 		Require(!model.AddPackage(L"missing", error), "Unknown parent must be rejected.");
 	}
 
+	void ProjectManagementRequirementsAreExposedFromSysMLFixture()
+	{
+		uve::SysMLModel model;
+		std::wstring error;
+		auto const path = std::filesystem::path{ UVESYSML2_REPO_ROOT } / L".sysml" / L"requirements.sysml";
+		Require(model.Open(path, error), "The repository requirements model should open: " + std::string(error.begin(), error.end()));
+		auto const requirementDefinition = std::find_if(model.Elements().begin(), model.Elements().end(), [](uve::ModelElement const& candidate)
+			{ return candidate.kind == uve::ModelElementKind::RequirementDefinition && candidate.name == L"ProjectManagementRequirement"; });
+		Require(requirementDefinition != model.Elements().end(), "The reusable Project management requirement definition should be exposed.");
+		Require(std::none_of(requirementDefinition->properties.begin(), requirementDefinition->properties.end(), [](uve::ModelProperty const& property)
+			{ return property.key == L"subject"; }),
+			"The reusable definition should remain generic so each project requirement declares its own test subject.");
+		auto const projectManagement = std::find_if(model.Elements().begin(), model.Elements().end(), [](uve::ModelElement const& candidate)
+			{ return candidate.kind == uve::ModelElementKind::Package && candidate.name == L"ProjectManagement"; });
+		Require(projectManagement != model.Elements().end() && projectManagement->parentId != L"",
+			"Project management requirements should be grouped in a package.");
+
+		struct ExpectedRequirement
+		{
+			std::wstring elementName;
+			std::wstring identifier;
+			std::wstring text;
+		};
+		std::vector<ExpectedRequirement> const expected{
+			{ L"startupProjectSelection", L"UR-SP-PM-01", L"At startup, provide the project-selection view with New, Open existing, recent projects, and a way to select favourites." },
+			{ L"newDirectorySafety", L"UR-SP-PM-02", L"New creates a project in a directory that does not exist and can be created, or in an existing empty directory. Reject a nonempty or uncreatable destination clearly; do not overwrite user files, add a recent entry, or show success on failure." },
+			{ L"openExistingProjectOrFile", L"UR-SP-PM-03", L"Open existing opens either a project (.uveproject.json) or a .sysml file from an existing, possibly populated directory." },
+			{ L"projectStructureFile", L"UR-SP-PM-04", L"Use Option A: the base structure is in ProjectName.sysml, with the existing views companion. Preserve the existing multi-file import, edit, and save capability; this requirement does not remove other resource files." },
+			{ L"recentProjectLimitAndPresentation", L"UR-SP-PM-05", L"Show at most five recent projects, each with its name and location." },
+			{ L"recentProjectSuccessRules", L"UR-SP-PM-06", L"Add a project to recents only after it has loaded or opened successfully, or a new project has saved successfully. Failed operations must not add recents or show success." },
+			{ L"makeRecentProjectFavourite", L"UR-SP-PM-07", L"From a recent project, right-click and choose “Make favourite” to select it as a favourite." },
+			{ L"failureNoOverwriteOrSuccess", L"UR-SP-PM-08", L"Failed New, Open, or save operations must not overwrite existing user files or report success." }
+		};
+
+		for (auto const& requirement : expected)
+		{
+			auto const element = std::find_if(model.Elements().begin(), model.Elements().end(), [&requirement](uve::ModelElement const& candidate)
+				{ return candidate.kind == uve::ModelElementKind::RequirementUsage && candidate.name == requirement.elementName; });
+			Require(element != model.Elements().end(), "A Project management requirement usage should be exposed by the model.");
+			Require(element->id == L"requirement:requirements.ProjectManagement." + requirement.elementName,
+				"Requirement usage identity should be stable and package-qualified.");
+			auto const metaclass = std::find_if(element->properties.begin(), element->properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"metaclass"; });
+			Require(metaclass != element->properties.end() && metaclass->value == L"requirement",
+				"Requirement usage should be represented as a SysML requirement usage.");
+			auto const identifier = std::find_if(element->properties.begin(), element->properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"identifier"; });
+			Require(identifier != element->properties.end() && identifier->value == requirement.identifier,
+				"Requirement's declared identifier should be exposed.");
+			auto const type = std::find_if(element->properties.begin(), element->properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"type"; });
+			Require(type != element->properties.end() && type->value == L"ProjectManagementRequirement",
+				"Project requirement usage should retain its reusable definition type.");
+			auto const subject = std::find_if(element->properties.begin(), element->properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"subject"; });
+			Require(subject != element->properties.end() &&
+				subject->value == L"system : structure::UveSysML2Application",
+				"Project requirement usage should expose its own explicit application system subject.");
+			auto const text = std::find_if(element->properties.begin(), element->properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"doc"; });
+			Require(text != element->properties.end() && text->value == requirement.text,
+				"Requirement documentation text should be exposed without alteration.");
+		}
+	}
+
+	void ProjectEntryPointResolvesRequirementsAndSystemElement()
+	{
+		auto const directory = std::filesystem::path{ UVESYSML2_REPO_ROOT } / L".sysml";
+		auto const projectPath = directory / L"project.sysml";
+		auto const requirementsPath = directory / L"requirements.sysml";
+		auto const structurePath = directory / L"structure.sysml";
+		auto const viewsPath = directory / L"ViewsAndViewpoints.sysml";
+		uve::SysMLModel model;
+		std::wstring error;
+		Require(model.Open(projectPath, error), "The repository project entry point should open: " + std::string(error.begin(), error.end()));
+
+		Require(model.Imports().size() == 3, "The project entry point should import requirements, structure, and views resources.");
+		for (auto const& [target, sourcePath] : std::vector<std::pair<std::wstring, std::filesystem::path>>{
+			{ L"requirements", requirementsPath }, { L"structure", structurePath }, { L"ViewsAndViewpoints", viewsPath } })
+		{
+			auto const import = std::find_if(model.Imports().begin(), model.Imports().end(), [&target](uve::ModelImport const& candidate)
+				{ return candidate.target == target; });
+			Require(import != model.Imports().end() && import->resolved && import->sourcePath == sourcePath,
+				"The project entry point should resolve each same-directory SysML companion resource.");
+		}
+		Require(model.Views().empty(), "The companion should not add a view when none was requested.");
+		for (auto const& [kind, name] : std::vector<std::pair<uve::ModelElementKind, std::wstring>>{
+			{ uve::ModelElementKind::ViewpointDefinition, L"PartRelationshipsViewpoint" },
+			{ uve::ModelElementKind::ViewDefinition, L"PartRelationshipsView" },
+			{ uve::ModelElementKind::ViewpointDefinition, L"ActivityRelationshipsViewpoint" },
+			{ uve::ModelElementKind::ViewDefinition, L"ActivityRelationshipsView" },
+			{ uve::ModelElementKind::ViewpointDefinition, L"StaticStructureViewpoint" },
+			{ uve::ModelElementKind::ViewDefinition, L"StaticStructureView" },
+			{ uve::ModelElementKind::ViewpointDefinition, L"BehaviourViewpoint" },
+			{ uve::ModelElementKind::ViewDefinition, L"BehaviourView" } })
+		{
+			auto const definition = std::find_if(model.Elements().begin(), model.Elements().end(), [&kind, &name, &viewsPath](uve::ModelElement const& element)
+				{ return element.kind == kind && element.name == name && element.sourcePath == viewsPath; });
+			Require(definition != model.Elements().end(), "The repository companion should expose every built-in viewpoint and view definition.");
+		}
+
+		auto const systemDefinition = std::find_if(model.Elements().begin(), model.Elements().end(), [&structurePath](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::PartDefinition && element.name == L"UveSysML2Application" && element.sourcePath == structurePath; });
+		Require(systemDefinition != model.Elements().end(), "The application system element should be visible from structure.sysml.");
+		auto const function = std::find_if(model.Elements().begin(), model.Elements().end(), [&structurePath, &systemDefinition](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::ActionDefinition && element.name == L"SelectProject" &&
+				element.parentId == systemDefinition->id && element.sourcePath == structurePath; });
+		Require(function != model.Elements().end(), "UF-SP-01 should be represented as a named action owned by the application scope element.");
+		auto const requirementDefinition = std::find_if(model.Elements().begin(), model.Elements().end(), [&requirementsPath](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::RequirementDefinition && element.name == L"ProjectManagementRequirement" &&
+				element.sourcePath == requirementsPath; });
+		Require(requirementDefinition != model.Elements().end(), "The reusable requirement definition should be linked from the project entry point.");
+		Require(std::none_of(requirementDefinition->properties.begin(), requirementDefinition->properties.end(), [](uve::ModelProperty const& property)
+			{ return property.key == L"subject"; }) &&
+			systemDefinition->qualifiedName == L"structure.UveSysML2Application",
+			"The generic requirement definition should not replace each usage's explicit subject target.");
+		auto const systemUsage = std::find_if(model.Elements().begin(), model.Elements().end(), [](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::PartUsage && element.name == L"application"; });
+		Require(systemUsage != model.Elements().end(), "The application system definition should have its top-level usage.");
+
+		std::size_t requirementCount{};
+		for (auto const& element : model.Elements())
+		{
+			if (element.kind != uve::ModelElementKind::RequirementUsage) continue;
+			++requirementCount;
+			Require(element.sourcePath == requirementsPath, "Imported requirement usages should retain their source file.");
+			auto const subject = std::find_if(element.properties.begin(), element.properties.end(), [](uve::ModelProperty const& property)
+				{ return property.key == L"subject"; });
+			Require(subject != element.properties.end() &&
+				subject->value == L"system : structure::UveSysML2Application",
+				"Each project requirement should explicitly identify the application system element as its test subject.");
+		}
+		Require(requirementCount == 8, "The project entry point should expose all eight Project management requirements.");
+	}
+
 	void ImportsResolveVisibleMembersInOpenFile()
 	{
 		uve::SysMLModel model;
@@ -166,6 +303,127 @@ namespace
 		Require(imports[1].resolved && imports[1].resolvedIds.size() == 1 && imports[1].visibility == L"public", "Visible member import should resolve.");
 		Require(!imports[2].resolved && !imports[2].diagnostic.empty(), "Private member should not resolve outside its owner.");
 		Require(!imports[3].resolved && !imports[3].diagnostic.empty(), "External target should remain unresolved.");
+	}
+
+	struct ImportTestFiles
+	{
+		std::filesystem::path dir;
+		std::filesystem::path project;
+		std::filesystem::path resource;
+
+		explicit ImportTestFiles(std::wstring const& prefix)
+			: dir(std::filesystem::temp_directory_path() / (prefix + std::to_wstring(GetCurrentProcessId()))),
+			project(dir / L"Project.sysml"), resource(dir / L"Resource.sysml")
+		{
+			Require(std::filesystem::create_directory(dir), "Test directory should be newly created.");
+		}
+
+		~ImportTestFiles()
+		{
+			std::error_code error;
+			std::filesystem::remove(project, error);
+			std::filesystem::remove(resource, error);
+			std::filesystem::remove(dir, error);
+		}
+	};
+
+	void ImportsResolveSameDirectoryResource()
+	{
+		ImportTestFiles const files(L"UveImportTests-");
+		auto const& project = files.project;
+		auto const& resource = files.resource;
+		{ std::ofstream file(project); file << "package Project { private import Resource::*; }"; }
+		{ std::ofstream file(resource); file << "package Resource { part def Sensor; private part def Secret; }"; }
+		std::wstring error;
+		uve::SysMLModel resourceModel;
+		Require(resourceModel.Open(resource, error), "The resource file should open.");
+		auto const sensorId = FindElement(resourceModel, uve::ModelElementKind::PartDefinition, L"Sensor").id;
+		uve::SysMLModel model;
+		Require(model.Open(project, error), "The project file should open.");
+		Require(model.Imports().size() == 1 && model.Imports()[0].resolved, "The same-directory resource import should resolve.");
+		Require(model.Imports()[0].resolvedIds.size() == 1 && model.Imports()[0].resolvedIds[0] == sensorId,
+			"The import should resolve the real visible resource element but not private members.");
+	}
+
+	void ImportsReportMissingResource()
+	{
+		ImportTestFiles const files(L"UveInvalidImportTests-");
+		auto const& project = files.project;
+		{ std::ofstream file(project); file << "package Project { private import Resource::*; }"; }
+		std::wstring error;
+		uve::SysMLModel model;
+		Require(model.Open(project, error), "The project should open even when its resource is missing.");
+		Require(model.Imports().size() == 1 && !model.Imports()[0].resolved && !model.Imports()[0].diagnostic.empty(),
+			"A missing resource must be unresolved with a diagnostic.");
+		Require(model.Imports()[0].diagnostic.find(L"Resource.sysml") != std::wstring::npos,
+			"A missing-resource diagnostic should identify the attempted file.");
+	}
+
+	void ImportsReportInvalidResource()
+	{
+		ImportTestFiles const files(L"UveInvalidResourceTests-");
+		auto const& project = files.project;
+		auto const& resource = files.resource;
+		{ std::ofstream file(project); file << "package Project { private import Resource::*; }"; }
+		{ std::ofstream file(resource); file << "package Resource {"; }
+		std::wstring error;
+		uve::SysMLModel model;
+		Require(model.Open(project, error), "The project should open even when its resource is malformed.");
+		Require(model.Imports().size() == 1 && !model.Imports()[0].resolved && !model.Imports()[0].diagnostic.empty(),
+			"A malformed resource must not be reported as resolved.");
+		Require(model.Imports()[0].diagnostic.find(L"Resource.sysml") != std::wstring::npos,
+			"An invalid-resource diagnostic should identify the attempted file.");
+	}
+
+	void ImportedElementEditSavesToOwningFile()
+	{
+		ImportTestFiles const files(L"UveImportedEditTests-");
+		auto const& project = files.project;
+		auto const& resource = files.resource;
+		std::string const projectSource = "package Project { private import Resource::*; }";
+		{ std::ofstream file(project); file << projectSource; }
+		{ std::ofstream file(resource); file << "package Resource { part def Sensor; // preserve this comment\n}"; }
+		std::wstring error;
+		uve::SysMLModel resourceModel;
+		Require(resourceModel.Open(resource, error), "The resource should open.");
+		auto const sensorId = FindElement(resourceModel, uve::ModelElementKind::PartDefinition, L"Sensor").id;
+		uve::SysMLModel projectModel;
+		Require(projectModel.Open(project, error), "The project should open.");
+		std::vector<std::pair<std::wstring, std::wstring>> idChanges;
+		Require(projectModel.SetProperty(sensorId, L"name", L"Renamed", idChanges, error),
+			"An imported element should be editable through the project model.");
+		auto const saved = projectModel.Save(error);
+		Require(saved, "Saving the project should save changes to their owning file: " + winrt::to_string(error));
+		{ std::ifstream file(project); std::string contents((std::istreambuf_iterator<char>(file)), {});
+			Require(contents == projectSource, "Editing a resource must preserve the project source."); }
+		{ std::ifstream file(resource); std::string contents((std::istreambuf_iterator<char>(file)), {});
+			Require(contents.find("part def Renamed;") != std::string::npos && contents.find("// preserve this comment") != std::string::npos,
+				"The resource should contain the edit and preserve unrelated source."); }
+	}
+
+	void ImportedSaveRejectsExternalChangesWithoutLosingEdit()
+	{
+		ImportTestFiles const files(L"UveImportConflictTests-");
+		{ std::ofstream file(files.project); file << "package Project { private import Resource::*; }"; }
+		std::string const original = "package Resource { part def Sensor; }";
+		{ std::ofstream file(files.resource); file << original; }
+		uve::SysMLModel resourceModel, projectModel;
+		std::wstring error;
+		Require(resourceModel.Open(files.resource, error), "The resource should open.");
+		auto const sensorId = FindElement(resourceModel, uve::ModelElementKind::PartDefinition, L"Sensor").id;
+		Require(projectModel.Open(files.project, error), "The project should open.");
+		std::vector<std::pair<std::wstring, std::wstring>> changes;
+		Require(projectModel.SetProperty(sensorId, L"name", L"Renamed", changes, error), "The resource edit should succeed.");
+		std::string const external = "package Resource { part def External; }";
+		{ std::ofstream file(files.resource); file << external; }
+		Require(!projectModel.Save(error) && !error.empty(), "Saving must report an external modification conflict.");
+		{ std::ifstream file(files.resource); std::string contents((std::istreambuf_iterator<char>(file)), {});
+			Require(contents == external, "A conflicting external change must not be overwritten."); }
+		{ std::ofstream file(files.resource); file << original; }
+		auto const saved = projectModel.Save(error);
+		Require(saved, "The unsaved edit should remain available after the conflict is resolved: " + winrt::to_string(error));
+		{ std::ifstream file(files.resource); std::string contents((std::istreambuf_iterator<char>(file)), {});
+			Require(contents.find("part def Renamed;") != std::string::npos, "The retained edit should be saved."); }
 	}
 
 	void ImportsRespectPackageVisibilityAndNearestScope()
@@ -439,6 +697,208 @@ namespace
 		Require(!valid.Save(destinationPath, error), "An existing unsupported destination sidecar must not be overwritten.");
 		{ std::ifstream file(destinationSidecar); std::string contents((std::istreambuf_iterator<char>(file)), {}); Require(contents.find("999") != std::string::npos, "Rejected destination sidecar should remain unchanged."); }
 		std::filesystem::remove_all(dir);
+	}
+
+	void RecentProjectsKeepFiveAndMoveDuplicatesToFront()
+	{
+		uve::RecentProjects projects;
+		for (int i = 1; i <= 6; ++i)
+		{
+			auto name = L"Project " + std::to_wstring(i);
+			auto location = std::filesystem::temp_directory_path() / (L"Project-" + std::to_wstring(i) + L".sysml");
+			projects.Add(name, location);
+		}
+
+		Require(projects.Items().size() == 5, "Recent projects should retain at most five entries.");
+		Require(projects.Items()[0].name == L"Project 6", "The most recently saved project should appear first.");
+
+		auto duplicateLocation = std::filesystem::temp_directory_path() / L"Project-4.sysml";
+		projects.Add(L"Project 4", duplicateLocation);
+		Require(projects.Items().size() == 5, "Adding a duplicate should not increase the recent-project count.");
+		Require(projects.Items()[0].name == L"Project 4", "A duplicate should move to the front.");
+		Require(projects.Items()[1].name == L"Project 6", "Existing entries should remain ordered after the duplicate.");
+
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveRecentProjectsTests-" + std::to_wstring(GetCurrentProcessId()));
+		std::filesystem::create_directories(dir);
+		auto const file = dir / L"recent-projects.json";
+		std::wstring error;
+		Require(projects.Save(file, error), "Recent projects should be persisted.");
+		uve::RecentProjects loaded;
+		Require(loaded.Load(file, error), "Recent projects should load from persistence.");
+		Require(loaded.Items().size() == projects.Items().size(), "Persisted recent-project count should round-trip.");
+		Require(loaded.Items()[0].name == projects.Items()[0].name, "Persisted recent project name should round-trip.");
+		Require(loaded.Items()[0].location == projects.Items()[0].location, "Persisted recent project location should round-trip.");
+		std::filesystem::remove_all(dir);
+	}
+
+	void ProjectWorkspaceCreatesCompatibleFilesAndMetadata()
+	{
+		auto const dir = std::filesystem::temp_directory_path() / (L"UveProjectWorkspaceTests-" + std::to_wstring(GetCurrentProcessId()));
+		std::filesystem::create_directories(dir);
+		std::wstring error;
+		uve::SysMLModel model;
+		model.NewModel();
+		auto const mainModel = dir / L"Architecture.sysml";
+		Require(model.Save(mainModel, error), "The main SysML file should save in the project workspace.");
+		uve::SysMLModel views;
+		views.NewModel();
+		auto const viewsFile = dir / L"ViewsAndViewpoints.sysml";
+		Require(views.Save(viewsFile, error), "The views companion should save in the project workspace.");
+		uve::ViewLayout layout;
+		Require(layout.Save(mainModel, error), "The layout sidecar should save in the project workspace.");
+
+		uve::ProjectWorkspaceMetadata metadata;
+		Require(metadata.Save(dir, L"Architecture", mainModel.filename(), error),
+			"Project workspace metadata should be created.");
+		uve::ProjectWorkspaceMetadata loaded;
+		Require(loaded.Load(dir, error), "Project workspace metadata should load.");
+		Require(loaded.name == L"Architecture", "Project metadata name should round-trip.");
+		Require(loaded.mainModel == L"Architecture.sysml", "Project metadata should reference the main SysML file.");
+		Require(loaded.viewCompanion == L"ViewsAndViewpoints.sysml", "Project metadata should reference the companion file.");
+		Require(loaded.layout == L"Architecture.uveviews.json", "Project metadata should reference the layout sidecar.");
+		Require(loaded.MainModelPath(dir) == mainModel, "Project metadata should resolve the main model path.");
+		std::filesystem::remove_all(dir);
+	}
+
+	void CreateNewWorkspaceCreatesAndResolvesLinkedSysMLFiles()
+	{
+		ImportTestFiles const files(L"UveNewWorkspaceTests-");
+		std::filesystem::remove(files.project);
+		std::filesystem::remove(files.resource);
+		std::filesystem::remove(files.dir);
+		auto const directory = files.dir;
+		auto const parent = directory.parent_path();
+		std::filesystem::path mainPath;
+		std::wstring error;
+		Require(uve::CreateNewProjectWorkspace(directory, L"New project", mainPath, error),
+			"New workspace should be created: " + std::string(error.begin(), error.end()));
+		Require(mainPath == directory / (directory.filename().wstring() + L".sysml"), "The main file should use the workspace name.");
+		auto const structurePath = directory / L"Structure.sysml";
+		auto const viewsPath = directory / L"ViewsAndViewpoints.sysml";
+		auto const layoutPath = directory / (directory.filename().wstring() + L".uveviews.json");
+		Require(std::filesystem::exists(mainPath) && std::filesystem::exists(structurePath) &&
+			std::filesystem::exists(viewsPath) && std::filesystem::exists(layoutPath) &&
+			std::filesystem::exists(directory / L".uveproject.json"), "All new project files should exist.");
+		uve::SysMLModel project;
+		Require(project.Open(mainPath, error), "The generated project SysML should open.");
+		Require(project.Imports().size() == 1 && project.Imports()[0].resolved &&
+			project.Imports()[0].target == L"ViewsAndViewpoints" &&
+			project.Imports()[0].sourcePath == viewsPath, "The project should resolve its same-directory views file.");
+		uve::SysMLModel views;
+		Require(views.Open(viewsPath, error), "The generated views SysML should open.");
+		Require(views.Views().size() == 1 && views.Views()[0].name == L"StructureView",
+			"A structure view should be created and linked.");
+		Require(views.Imports().size() == 1 && views.Imports()[0].resolved &&
+			views.Imports()[0].target == L"Structure" && views.Imports()[0].sourcePath == structurePath,
+			"The views file should resolve its same-directory structure file.");
+		auto const viewsRoot = std::find_if(views.Elements().begin(), views.Elements().end(), [](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::Package && element.parentId.empty() && element.name == L"ViewsAndViewpoints"; });
+		auto const importedStructureRoot = std::find_if(views.Elements().begin(), views.Elements().end(),
+			[&](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::Package && element.name == L"Structure" &&
+				element.sourcePath == structurePath && viewsRoot != views.Elements().end() && element.parentId == viewsRoot->id; });
+		Require(viewsRoot != views.Elements().end() && importedStructureRoot != views.Elements().end(),
+			"The imported structure package should remain visible beneath the views root.");
+		auto const importedStructureName = importedStructureRoot->qualifiedName;
+		std::wstring mirroredPackageId;
+		Require(views.EnsurePackagePath(importedStructureName, mirroredPackageId, error),
+			"Views should support a package path matching the imported structure package.");
+		std::wstring repeatedPackageId;
+		Require(views.EnsurePackagePath(importedStructureName, repeatedPackageId, error) &&
+			repeatedPackageId == mirroredPackageId,
+			"Repeating package-path creation should reuse the existing package.");
+		std::wstring nestedViewId;
+		Require(views.AddView(mirroredPackageId, L"StructureDetails", uve::ViewpointKind::StaticStructure, nestedViewId, error) &&
+			views.Save(error), "A view should be creatable and saved below the imported structure package.");
+		Require(views.Open(viewsPath, error) && views.Imports().size() == 1 && views.Imports()[0].resolved &&
+			views.Views().size() == 2, "Saving the nested view should preserve the views root and its structure import.");
+		uve::ViewLayout layout;
+		Require(layout.Load(mainPath, error) && layout.ActiveView() == views.Views()[0].id,
+			"The layout should select the generated structure view.");
+
+		uve::SysMLModel structure;
+		Require(structure.Open(structurePath, error) && structure.AddPart(), "The structure file should be independently editable.");
+		Require(structure.Save(error), "The structure file should save.");
+		Require(project.Open(mainPath, error), "The project should reload its updated structure file.");
+		auto const component = std::find_if(project.Elements().begin(), project.Elements().end(), [](uve::ModelElement const& element)
+			{ return element.kind == uve::ModelElementKind::PartDefinition && element.name == L"Component_1"; });
+		Require(component != project.Elements().end() && component->sourcePath == structurePath,
+			"The imported structure element should retain its owning source path.");
+		std::vector<std::pair<std::wstring, std::wstring>> idChanges;
+		Require(project.SetProperty(component->id, L"abstract", L"true", idChanges, error),
+			"The project model should allow editing an imported structure element.");
+		Require(project.Save(error), "Saving the project should persist the imported structure edit.");
+		{ std::ifstream input(structurePath); std::string source((std::istreambuf_iterator<char>(input)), {});
+			Require(source.find("abstract part def Component_1") != std::string::npos, "The structure owner file should contain the edit."); }
+		{ std::ifstream input(mainPath); std::string source((std::istreambuf_iterator<char>(input)), {});
+			Require(source.find("private import ViewsAndViewpoints::*;") != std::string::npos,
+				"The project should retain its views link."); }
+		{ std::ifstream input(viewsPath); std::string source((std::istreambuf_iterator<char>(input)), {});
+			Require(source.find("private import Structure::*;") != std::string::npos,
+				"The views file should retain its structure link."); }
+		std::error_code cleanupError;
+		std::filesystem::remove_all(directory, cleanupError);
+		Require(!cleanupError, "Test workspace cleanup should succeed.");
+	}
+
+	void NewWorkspaceAcceptsEmptyDirectoryAndPreservesNonempty()
+	{
+		ImportTestFiles const files(L"UveWorkspaceSafetyTests-");
+		std::filesystem::remove(files.project);
+		std::filesystem::remove(files.resource);
+		std::filesystem::remove(files.dir);
+		auto const emptyDirectory = files.dir;
+		Require(std::filesystem::create_directory(emptyDirectory), "The empty destination should be created.");
+		std::filesystem::path mainPath;
+		std::wstring error;
+		auto const created = uve::CreateNewProjectWorkspace(emptyDirectory, L"Empty", mainPath, error);
+		Require(created, "An existing empty directory should be accepted: " + std::string(error.begin(), error.end()));
+		std::error_code cleanupError;
+		std::filesystem::remove_all(emptyDirectory, cleanupError);
+		Require(!cleanupError, "The empty-directory test workspace should be cleaned up.");
+
+		auto const nonemptyDirectory = files.dir;
+		Require(std::filesystem::create_directory(nonemptyDirectory), "The nonempty destination should be created.");
+		auto const marker = nonemptyDirectory / L"keep.txt";
+		{ std::ofstream output(marker); output << "preserve"; }
+		mainPath = nonemptyDirectory / L"stale.sysml";
+		error.clear();
+		Require(!uve::CreateNewProjectWorkspace(nonemptyDirectory, L"Rejected", mainPath, error) && !error.empty() &&
+			mainPath.empty(), "A nonempty directory should be rejected with an error and no output path.");
+		Require(std::filesystem::exists(marker) && !std::filesystem::exists(nonemptyDirectory / L"Structure.sysml"),
+			"Rejecting a nonempty directory must preserve existing data and create no project files.");
+		std::filesystem::remove_all(nonemptyDirectory, cleanupError);
+		Require(!cleanupError, "The nonempty-directory test workspace should be cleaned up.");
+
+		auto const fileDestination = files.dir;
+		{ std::ofstream output(fileDestination); output << "preserve"; }
+		error.clear();
+		Require(!uve::CreateNewProjectWorkspace(fileDestination, L"Rejected", mainPath, error) && !error.empty(),
+			"A file selected as the destination should be rejected.");
+		{ std::ifstream input(fileDestination); std::string contents((std::istreambuf_iterator<char>(input)), {});
+			Require(contents == "preserve", "Rejecting a file destination must leave it unchanged."); }
+		std::filesystem::remove(fileDestination);
+
+		auto const missingParent = files.dir.parent_path() / (files.dir.filename().wstring() + L"-missing-parent");
+		auto const uncreatableDestination = missingParent / L"Project";
+		std::filesystem::remove_all(missingParent);
+		mainPath = uncreatableDestination / L"stale.sysml";
+		error.clear();
+		Require(!uve::CreateNewProjectWorkspace(uncreatableDestination, L"Rejected", mainPath, error) &&
+			!error.empty() && mainPath.empty(), "A destination with a missing parent should fail with an error and no output path.");
+		Require(!std::filesystem::exists(missingParent), "A failed destination creation should not create missing ancestors.");
+	}
+
+	void SaveNewDoesNotOverwriteExistingFile()
+	{
+		ImportTestFiles const files(L"UveExclusiveCreateTests-");
+		{ std::ofstream output(files.project); output << "preserve"; }
+		uve::SysMLModel model;
+		model.NewModel();
+		std::wstring error;
+		Require(!model.SaveNew(files.project, error) && !error.empty(), "SaveNew should reject an existing file.");
+		{ std::ifstream input(files.project); std::string contents((std::istreambuf_iterator<char>(input)), {});
+			Require(contents == "preserve", "Exclusive file creation must preserve existing content."); }
 	}
 
 	void ParserReportsUnbalancedBraces()
@@ -806,8 +1266,15 @@ int main()
 		{ "ParserRecognizesNestedPackages", ParserRecognizesNestedPackages },
 		{ "PackageCreationAndRename", PackageCreationAndRename },
 		{ "ImportsResolveVisibleMembersInOpenFile", ImportsResolveVisibleMembersInOpenFile },
+		{ "ImportsResolveSameDirectoryResource", ImportsResolveSameDirectoryResource },
+		{ "ImportsReportMissingResource", ImportsReportMissingResource },
+		{ "ImportsReportInvalidResource", ImportsReportInvalidResource },
+		{ "ImportedElementEditSavesToOwningFile", ImportedElementEditSavesToOwningFile },
+		{ "ImportedSaveRejectsExternalChangesWithoutLosingEdit", ImportedSaveRejectsExternalChangesWithoutLosingEdit },
 		{ "ImportsRespectPackageVisibilityAndNearestScope", ImportsRespectPackageVisibilityAndNearestScope },
 		{ "UnsupportedImportsAndReferencedPackageRenameAreSafe", UnsupportedImportsAndReferencedPackageRenameAreSafe },
+		{ "ProjectManagementRequirementsAreExposedFromSysMLFixture", ProjectManagementRequirementsAreExposedFromSysMLFixture },
+		{ "ProjectEntryPointResolvesRequirementsAndSystemElement", ProjectEntryPointResolvesRequirementsAndSystemElement },
 		{ "CreateViewpointsAndRoundTripViews", CreateViewpointsAndRoundTripViews },
 		{ "NamedViewIsAddedToSelectedPackage", NamedViewIsAddedToSelectedPackage },
 		{ "NamedViewRejectsInvalidPackageAndName", NamedViewRejectsInvalidPackageAndName },
@@ -823,6 +1290,11 @@ int main()
 		{ "ViewLayoutMigratesLegacyParameterIds", ViewLayoutMigratesLegacyParameterIds },
 		{ "ViewLayoutMigratesNestedLegacyIdsInBothVersions", ViewLayoutMigratesNestedLegacyIdsInBothVersions },
 		{ "ViewLayoutProtectsOnlyRejectedSidecars", ViewLayoutProtectsOnlyRejectedSidecars },
+		{ "RecentProjectsKeepFiveAndMoveDuplicatesToFront", RecentProjectsKeepFiveAndMoveDuplicatesToFront },
+		{ "ProjectWorkspaceCreatesCompatibleFilesAndMetadata", ProjectWorkspaceCreatesCompatibleFilesAndMetadata },
+		{ "CreateNewWorkspaceCreatesAndResolvesLinkedSysMLFiles", CreateNewWorkspaceCreatesAndResolvesLinkedSysMLFiles },
+		{ "NewWorkspaceAcceptsEmptyDirectoryAndPreservesNonempty", NewWorkspaceAcceptsEmptyDirectoryAndPreservesNonempty },
+		{ "SaveNewDoesNotOverwriteExistingFile", SaveNewDoesNotOverwriteExistingFile },
 		{ "ParserReportsUnbalancedBraces", ParserReportsUnbalancedBraces },
 		{ "AddPartCreatesDefinitionAndUsage", AddPartCreatesDefinitionAndUsage },
 		{ "AddActionFlowCreatesOrderedSteps", AddActionFlowCreatesOrderedSteps },

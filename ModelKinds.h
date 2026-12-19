@@ -14,6 +14,8 @@ namespace uve
 		PortUsage,
 		InterfaceDefinition,
 		InterfaceUsage,
+		RequirementDefinition,
+		RequirementUsage,
 		ViewpointDefinition,
 		ViewDefinition,
 		ViewUsage

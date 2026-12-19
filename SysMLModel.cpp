@@ -102,6 +102,8 @@ namespace
 		case uve::ModelElementKind::PortUsage: return L"port";
 		case uve::ModelElementKind::InterfaceDefinition: return L"interface-definition";
 		case uve::ModelElementKind::InterfaceUsage: return L"interface";
+		case uve::ModelElementKind::RequirementDefinition: return L"requirement-definition";
+		case uve::ModelElementKind::RequirementUsage: return L"requirement";
 		case uve::ModelElementKind::ViewpointDefinition: return L"viewpoint-definition";
 		case uve::ModelElementKind::ViewDefinition: return L"view-definition";
 		case uve::ModelElementKind::ViewUsage: return L"view";
@@ -207,6 +209,24 @@ namespace
 		});
 	}
 
+	std::wstring DocumentationText(std::wstring const& source, std::vector<Token> const& tokens,
+		std::size_t bodyStart, std::size_t bodyEnd)
+	{
+		for (auto index = bodyStart + 1; index < bodyEnd; ++index)
+		{
+			if (tokens[index].text != L"doc") continue;
+			auto const commentStart = source.find(L"/*", tokens[index].end);
+			if (commentStart == std::wstring::npos || commentStart >= tokens[bodyEnd].begin) return {};
+			auto const commentEnd = source.find(L"*/", commentStart + 2);
+			if (commentEnd == std::wstring::npos || commentEnd > tokens[bodyEnd].begin) return {};
+			auto text = source.substr(commentStart + 2, commentEnd - commentStart - 2);
+			while (!text.empty() && iswspace(text.front())) text.erase(text.begin());
+			while (!text.empty() && iswspace(text.back())) text.pop_back();
+			return text;
+		}
+		return {};
+	}
+
 	std::wstring VisibilityBefore(std::vector<Token> const& tokens, std::size_t keywordIndex)
 	{
 		while (keywordIndex > 0 && tokens[keywordIndex - 1].text == L"abstract") --keywordIndex;
@@ -265,13 +285,89 @@ namespace uve
 	void SysMLModel::NewModel()
 	{
 		m_path.clear();
+		m_importedFiles.clear();
+		m_savedSource.clear();
+		m_savedBytes.clear();
+		m_hasSavedSource = false;
 		std::vector<std::wstring> allocated;
 		m_source = IdentityDefinition() + L"package UveSysML2 {\n    " + UniqueIdAttribute(L"", allocated) + L"\n}\n";
 		Parse();
 	}
 
+	bool SysMLModel::AddNamespaceImport(std::wstring const& packageName, std::wstring& error)
+	{
+		if (!IsSimpleName(packageName))
+		{
+			error = L"Imported package names must be simple SysML identifiers.";
+			return false;
+		}
+		if (std::any_of(m_imports.begin(), m_imports.end(), [&packageName](ModelImport const& entry)
+			{ return entry.target == packageName && entry.wildcard && entry.visibility == L"private"; }))
+			return true;
+		auto const root = std::find_if(m_elements.begin(), m_elements.end(), [](ModelElement const& element)
+			{ return element.kind == ModelElementKind::Package && element.parentId.empty(); });
+		if (root == m_elements.end())
+		{
+			error = L"A root package is required before adding an import.";
+			return false;
+		}
+		auto const before = m_source;
+		auto const packageId = root->id;
+		auto const package = std::find_if(m_elements.begin(), m_elements.end(), [&packageId](ModelElement const& element)
+			{ return element.id == packageId; });
+		if (package == m_elements.end())
+		{
+			error = L"Could not locate the root package for the import.";
+			return false;
+		}
+		auto const tokens = Tokenize(m_source);
+		auto const name = std::find_if(tokens.begin(), tokens.end(), [&package](Token const& token)
+			{ return token.begin == package->sourceNameStart; });
+		if (name == tokens.end())
+		{
+			error = L"Could not locate the root package source.";
+			return false;
+		}
+		auto open = name + 1;
+		while (open != tokens.end() && open->text != L"{" && open->text != L";" && open->text != L"}") ++open;
+		if (open == tokens.end() || open->text != L"{")
+		{
+			error = L"The root package has no editable body.";
+			return false;
+		}
+		std::size_t depth{};
+		auto close = open;
+		for (; close != tokens.end(); ++close)
+		{
+			if (close->text == L"{") ++depth;
+			else if (close->text == L"}" && --depth == 0) break;
+		}
+		if (close == tokens.end())
+		{
+			error = L"The root package is unclosed.";
+			return false;
+		}
+		m_source.insert(close->begin, L"\n    private import " + packageName + L"::*;\n");
+		Parse();
+		auto const added = std::any_of(m_imports.begin(), m_imports.end(), [&packageName](ModelImport const& entry)
+			{ return entry.target == packageName && entry.wildcard && entry.visibility == L"private"; });
+		if (!added)
+		{
+			m_source = before;
+			Parse();
+			error = L"The import could not be parsed.";
+			return false;
+		}
+		return true;
+	}
+
 	bool SysMLModel::LoadText(std::wstring source)
 	{
+		m_path.clear();
+		m_importedFiles.clear();
+		m_savedSource.clear();
+		m_savedBytes.clear();
+		m_hasSavedSource = false;
 		m_source = std::move(source);
 		Parse();
 		return true;
@@ -398,6 +494,9 @@ namespace uve
 		auto const rootName = qualifiedPackageName.substr(0, separator);
 		auto root = std::find_if(m_elements.begin(), m_elements.end(), [&rootName](ModelElement const& element)
 			{ return element.kind == ModelElementKind::Package && element.parentId.empty() && element.name == rootName; });
+		if (root == m_elements.end() && !m_rootPackageId.empty())
+			root = std::find_if(m_elements.begin(), m_elements.end(), [this, &rootName](ModelElement const& element)
+				{ return element.kind == ModelElementKind::Package && element.parentId == m_rootPackageId && element.name == rootName; });
 		if (root == m_elements.end())
 		{
 			auto const existingRoot = std::find_if(m_elements.begin(), m_elements.end(), [](ModelElement const& element)
@@ -405,10 +504,34 @@ namespace uve
 			if (existingRoot != m_elements.end())
 			{
 				auto const existingRootId = existingRoot->id;
-				std::vector<std::pair<std::wstring, std::wstring>> changes;
-				if (!SetProperty(existingRootId, L"name", rootName, changes, error)) return false;
+				auto const hasContent = std::any_of(m_elements.begin(), m_elements.end(), [&existingRootId](ModelElement const& element)
+					{ return element.parentId == existingRootId; });
+				std::wstring desiredParent;
+				if (hasContent)
+				{
+					std::vector<std::wstring> previousIds;
+					for (auto const& element : m_elements) previousIds.push_back(element.id);
+					if (!AddPackage(existingRootId, error)) return false;
+					auto const generated = std::find_if(m_elements.begin(), m_elements.end(), [&existingRootId, &previousIds](ModelElement const& element)
+						{ return element.kind == ModelElementKind::Package && element.parentId == existingRootId &&
+							std::find(previousIds.begin(), previousIds.end(), element.id) == previousIds.end(); });
+					if (generated == m_elements.end())
+					{
+						error = L"Could not create the package path under the existing root.";
+						return false;
+					}
+					std::vector<std::pair<std::wstring, std::wstring>> changes;
+					if (!SetProperty(generated->id, L"name", rootName, changes, error)) return false;
+					desiredParent = existingRootId;
+				}
+				else
+				{
+					std::vector<std::pair<std::wstring, std::wstring>> changes;
+					if (!SetProperty(existingRootId, L"name", rootName, changes, error)) return false;
+				}
 				root = std::find_if(m_elements.begin(), m_elements.end(), [&rootName](ModelElement const& element)
-					{ return element.kind == ModelElementKind::Package && element.parentId.empty() && element.name == rootName; });
+					{ return element.kind == ModelElementKind::Package && element.name == rootName; });
+				if (root != m_elements.end() && root->parentId != desiredParent) root = m_elements.end();
 			}
 			else
 			{
@@ -454,6 +577,14 @@ namespace uve
 
 	bool SysMLModel::AddPackage(std::wstring const& parentId, std::wstring& error)
 	{
+		auto const mutableOwner = FindMutableOwner(parentId, error);
+		if (!error.empty()) return false;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->AddPackage(parentId, error);
+			if (result) Parse();
+			return result;
+		}
 		auto identityCheck = m_source;
 		if (!EnsureIdentityDefinition(identityCheck))
 		{
@@ -522,6 +653,14 @@ namespace uve
 
 	bool SysMLModel::AddActionParameter(std::wstring const& actionId)
 	{
+		std::wstring ownerError;
+		auto const mutableOwner = FindMutableOwner(actionId, ownerError);
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->AddActionParameter(actionId);
+			if (result) Parse();
+			return result;
+		}
 		auto const action = std::find_if(m_elements.begin(), m_elements.end(), [&actionId](ModelElement const& element)
 		{
 			return element.id == actionId && (element.kind == ModelElementKind::ActionDefinition || element.kind == ModelElementKind::ActionUsage);
@@ -621,6 +760,14 @@ namespace uve
 	bool SysMLModel::InstantiateDefinition(std::wstring const& definitionId, std::wstring& createdId, std::wstring& error)
 	{
 		createdId.clear();
+		auto const mutableOwner = FindMutableOwner(definitionId, error);
+		if (!error.empty()) return false;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->InstantiateDefinition(definitionId, createdId, error);
+			if (result) Parse();
+			return result;
+		}
 		auto const definition = std::find_if(m_elements.begin(), m_elements.end(), [&definitionId](ModelElement const& element) { return element.id == definitionId; });
 		if (definition == m_elements.end() || (definition->kind != ModelElementKind::PartDefinition && definition->kind != ModelElementKind::ActionDefinition))
 		{
@@ -644,6 +791,14 @@ namespace uve
 
 	bool SysMLModel::CreatePort(std::wstring const& ownerId, std::wstring& error)
 	{
+		auto const mutableOwner = FindMutableOwner(ownerId, error);
+		if (!error.empty()) return false;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->CreatePort(ownerId, error);
+			if (result) Parse();
+			return result;
+		}
 		auto const target = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element) { return element.id == ownerId; });
 		if (target == m_elements.end())
 		{
@@ -676,6 +831,22 @@ namespace uve
 	bool SysMLModel::InstantiatePortDefinition(std::wstring const& definitionId, std::wstring const& ownerId, std::wstring& createdId, std::wstring& error)
 	{
 		createdId.clear();
+		auto const definitionOwner = FindMutableOwner(definitionId, error);
+		if (!error.empty()) return false;
+		auto const usageOwner = FindMutableOwner(ownerId, error);
+		if (!error.empty()) return false;
+		if (definitionOwner && usageOwner && definitionOwner != usageOwner)
+		{
+			error = L"Port definitions cannot be instantiated across separate source files.";
+			return false;
+		}
+		auto const mutableOwner = definitionOwner ? definitionOwner : usageOwner;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->InstantiatePortDefinition(definitionId, ownerId, createdId, error);
+			if (result) Parse();
+			return result;
+		}
 		auto const definition = std::find_if(m_elements.begin(), m_elements.end(), [&definitionId](ModelElement const& element) { return element.id == definitionId && element.kind == ModelElementKind::PortDefinition; });
 		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element) { return element.id == ownerId; });
 		if (definition == m_elements.end() || owner == m_elements.end())
@@ -723,6 +894,22 @@ namespace uve
 
 	bool SysMLModel::AddInterface(std::wstring const& fromId, std::wstring const& toId, std::wstring& error)
 	{
+		auto const fromOwner = FindMutableOwner(fromId, error);
+		if (!error.empty()) return false;
+		auto const toOwner = FindMutableOwner(toId, error);
+		if (!error.empty()) return false;
+		if (fromOwner && toOwner && fromOwner != toOwner)
+		{
+			error = L"Interfaces cannot connect ports owned by separate source files.";
+			return false;
+		}
+		auto const mutableOwner = fromOwner ? fromOwner : toOwner;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->AddInterface(fromId, toId, error);
+			if (result) Parse();
+			return result;
+		}
 		auto find = [this](std::wstring const& id) -> ModelElement const*
 		{
 			auto const it = std::find_if(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; });
@@ -783,6 +970,22 @@ namespace uve
 	bool SysMLModel::MoveElement(std::wstring const& elementId, std::wstring const& ownerId, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error)
 	{
 		idChanges.clear();
+		auto const elementOwner = FindMutableOwner(elementId, error);
+		if (!error.empty()) return false;
+		auto const targetOwner = FindMutableOwner(ownerId, error);
+		if (!error.empty()) return false;
+		if (elementOwner && targetOwner && elementOwner != targetOwner)
+		{
+			error = L"Elements cannot be moved across separate source files.";
+			return false;
+		}
+		auto const mutableOwner = elementOwner ? elementOwner : targetOwner;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->MoveElement(elementId, ownerId, idChanges, error);
+			if (result) Parse();
+			return result;
+		}
 		auto const element = std::find_if(m_elements.begin(), m_elements.end(), [&elementId](ModelElement const& item) { return item.id == elementId; });
 		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& item) { return item.id == ownerId; });
 		if (element == m_elements.end() || owner == m_elements.end() || element->id == owner->id ||
@@ -976,6 +1179,14 @@ namespace uve
 
 	bool SysMLModel::AddToPackage(std::wstring const& ownerId, bool actionFlow, std::wstring& error)
 	{
+		auto const mutableOwner = FindMutableOwner(ownerId, error);
+		if (!error.empty()) return false;
+		if (mutableOwner && mutableOwner != this)
+		{
+			auto const result = mutableOwner->AddToPackage(ownerId, actionFlow, error);
+			if (result) Parse();
+			return result;
+		}
 		auto const owner = std::find_if(m_elements.begin(), m_elements.end(), [&ownerId](ModelElement const& element)
 			{ return element.id == ownerId && element.kind == ModelElementKind::Package; });
 		if (owner == m_elements.end() || IsBuiltinLibrary(m_source, *owner))
@@ -1016,9 +1227,41 @@ namespace uve
 		return true;
 	}
 
+	void SysMLModel::FindElementOwners(std::wstring const& id, std::vector<SysMLModel*>& owners)
+	{
+		if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element)
+			{ return element.sourcePath.empty() && element.id == id; }))
+			owners.push_back(this);
+		for (auto& file : m_importedFiles)
+		{
+			if (file.model) file.model->FindElementOwners(id, owners);
+		}
+	}
+
+	SysMLModel* SysMLModel::FindMutableOwner(std::wstring const& id, std::wstring& error)
+	{
+		error.clear();
+		std::vector<SysMLModel*> owners;
+		FindElementOwners(id, owners);
+		if (owners.size() > 1)
+		{
+			error = L"The selected element identity is ambiguous across project files.";
+			return nullptr;
+		}
+		return owners.empty() ? nullptr : owners.front();
+	}
+
 	bool SysMLModel::SetProperty(std::wstring const& elementId, std::wstring const& propertyKey, std::wstring const& value, std::vector<std::pair<std::wstring, std::wstring>>& idChanges, std::wstring& error)
 	{
 		idChanges.clear();
+		auto const owner = FindMutableOwner(elementId, error);
+		if (!error.empty()) return false;
+		if (owner && owner != this)
+		{
+			auto const result = owner->SetProperty(elementId, propertyKey, value, idChanges, error);
+			if (result) Parse();
+			return result;
+		}
 		auto const element = std::find_if(m_elements.begin(), m_elements.end(), [&elementId](ModelElement const& candidate) { return candidate.id == elementId; });
 		if (element == m_elements.end())
 		{
@@ -1320,6 +1563,102 @@ namespace uve
 			m_elements.back().visibility = VisibilityBefore(tokens, i);
 		}
 
+		for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
+		{
+			if (tokens[i].text != L"requirement" || m_source[tokens[i].begin] == L'\'') continue;
+			if (i > 0 && (tokens[i - 1].text == L"." || tokens[i - 1].text == L":")) continue;
+
+			bool const isDefinition = tokens[i + 1].text == L"def";
+			auto nameIndex = i + (isDefinition ? 2 : 1);
+			std::wstring identifier;
+			if (nameIndex + 2 < tokens.size() && tokens[nameIndex].text == L"<" &&
+				m_source[tokens[nameIndex + 1].begin] == L'\'' && tokens[nameIndex + 2].text == L">")
+			{
+				identifier = tokens[nameIndex + 1].text;
+				nameIndex += 3;
+			}
+			if (nameIndex >= tokens.size() || !IsSimpleName(tokens[nameIndex].text))
+			{
+				m_diagnostics.push_back(L"Unsupported or malformed requirement declaration.");
+				continue;
+			}
+
+			std::wstring typeName;
+			auto declarationEnd = nameIndex + 1;
+			if (!isDefinition)
+			{
+				if (declarationEnd + 1 >= tokens.size() || tokens[declarationEnd].text != L":" ||
+					!IsSimpleName(tokens[declarationEnd + 1].text))
+				{
+					m_diagnostics.push_back(L"Requirement usages must declare a simple requirement definition type.");
+					continue;
+				}
+				typeName = tokens[declarationEnd + 1].text;
+				declarationEnd += 2;
+			}
+			if (declarationEnd >= tokens.size() ||
+				(tokens[declarationEnd].text != L"{" && tokens[declarationEnd].text != L";"))
+			{
+				m_diagnostics.push_back(L"Unsupported or malformed requirement declaration.");
+				continue;
+			}
+
+			auto package = packages.end();
+			for (auto scope = packages.begin(); scope != packages.end(); ++scope)
+			{
+				if (scope->open < tokens[i].begin && tokens[i].begin < scope->close &&
+					(package == packages.end() || scope->open > package->open)) package = scope;
+			}
+			auto const parentId = package == packages.end() ? std::wstring{} : package->id;
+			auto const qualifiedName = package == packages.end() ? tokens[nameIndex].text :
+				package->qualifiedName + L"." + tokens[nameIndex].text;
+			auto const kind = isDefinition ? ModelElementKind::RequirementDefinition : ModelElementKind::RequirementUsage;
+			auto const id = ElementId(kind, qualifiedName);
+			if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
+			{
+				m_diagnostics.push_back(L"Duplicate requirement name: " + qualifiedName);
+				continue;
+			}
+
+			auto const bodyStart = tokens[declarationEnd].text == L"{" ? declarationEnd : unmatched;
+			auto const bodyEnd = bodyStart != unmatched && matching[bodyStart] != unmatched ? matching[bodyStart] : unmatched;
+			if (bodyStart != unmatched && bodyEnd == unmatched)
+			{
+				m_diagnostics.push_back(L"Requirement declaration contains an unclosed block: " + qualifiedName);
+				continue;
+			}
+			m_elements.push_back({ id, tokens[nameIndex].text, qualifiedName, parentId, kind,
+				tokens[nameIndex].begin, tokens[nameIndex].end, {} });
+			auto& element = m_elements.back();
+			element.visibility = VisibilityBefore(tokens, i);
+			if (!identifier.empty())
+				element.properties.push_back({ L"identifier", L"Identifier", identifier, ModelPropertyType::ReadOnly, false, 0, 0 });
+			if (!typeName.empty())
+				element.properties.push_back({ L"type", L"Requirement Definition", typeName, ModelPropertyType::ReadOnly, false, 0, 0 });
+			if (bodyStart != unmatched)
+			{
+				for (auto index = bodyStart + 1; index < bodyEnd; ++index)
+				{
+					if (tokens[index].text != L"subject" || index + 3 >= bodyEnd ||
+						!IsSimpleName(tokens[index + 1].text) || tokens[index + 2].text != L":") continue;
+					auto const typeStart = index + 3;
+					auto typeEnd = typeStart;
+					std::wstring subjectType;
+					while (typeEnd < bodyEnd && tokens[typeEnd].text != L";")
+						subjectType += tokens[typeEnd++].text;
+					if (typeEnd < bodyEnd && IsQualifiedName(subjectType))
+					{
+						element.properties.push_back({ L"subject", L"Requirement Subject",
+							tokens[index + 1].text + L" : " + subjectType, ModelPropertyType::ReadOnly, false, 0, 0 });
+						break;
+					}
+				}
+				auto const text = DocumentationText(m_source, tokens, bodyStart, bodyEnd);
+				if (!text.empty())
+					element.properties.push_back({ L"doc", L"Requirement Text", text, ModelPropertyType::ReadOnly, false, 0, 0 });
+			}
+		}
+
 		for (std::size_t i = 0; i < tokens.size(); ++i)
 		{
 			if (m_source[tokens[i].begin] == L'\'' || (tokens[i].text != L"part" && tokens[i].text != L"action" &&
@@ -1378,6 +1717,28 @@ namespace uve
 					if (isAction) actions.push_back(std::move(scope));
 				}
 			}
+		}
+
+		for (auto& element : m_elements)
+		{
+			if (element.kind != ModelElementKind::RequirementUsage) continue;
+			auto const type = std::find_if(element.properties.begin(), element.properties.end(), [](ModelProperty const& property)
+				{ return property.key == L"type"; });
+			if (type == element.properties.end()) continue;
+			auto const definition = std::find_if(m_elements.begin(), m_elements.end(), [&element, &type](ModelElement const& candidate)
+				{ return candidate.kind == ModelElementKind::RequirementDefinition &&
+					candidate.parentId == element.parentId && candidate.name == type->value; });
+			if (definition == m_elements.end())
+			{
+				m_diagnostics.push_back(L"Requirement definition not found in the same package: " + type->value);
+				continue;
+			}
+			auto const subject = std::find_if(definition->properties.begin(), definition->properties.end(), [](ModelProperty const& property)
+				{ return property.key == L"subject"; });
+			if (subject != definition->properties.end() &&
+				std::none_of(element.properties.begin(), element.properties.end(), [](ModelProperty const& property)
+					{ return property.key == L"subject"; }))
+				element.properties.push_back(*subject);
 		}
 
 		std::unordered_map<std::wstring, std::wstring> uniqueIds;
@@ -1806,8 +2167,84 @@ namespace uve
 					else entry.resolvedIds.push_back(target->id);
 				}
 			}
+			if (!entry.resolved && entry.wildcard && entry.visibility == L"private" && IsSimpleName(entry.target))
+			{
+				auto const imported = std::find_if(m_importedFiles.begin(), m_importedFiles.end(),
+					[&entry](ImportedFile const& file) { return file.target == entry.target; });
+				if (imported != m_importedFiles.end())
+				{
+					entry.sourcePath = imported->path;
+					if (!imported->model)
+					{
+						entry.diagnostic = L"Could not resolve import from " + imported->path.wstring() + L": " + imported->error;
+					}
+					else
+					{
+						auto const& elements = imported->model->m_elements;
+						auto const package = std::find_if(elements.begin(), elements.end(), [&entry](ModelElement const& element)
+							{ return element.kind == ModelElementKind::Package && element.parentId.empty() && element.name == entry.target && element.visibility == L"public"; });
+						if (package == elements.end())
+						{
+							entry.diagnostic = L"Import target package not found in " + imported->path.wstring() + L": " + entry.target;
+						}
+						else
+						{
+							entry.resolved = true;
+							entry.diagnostic.clear();
+							for (auto const& member : elements)
+							{
+								if (member.parentId == package->id && member.visibility == L"public")
+								{
+									entry.resolvedIds.push_back(member.id);
+									entry.resolvedNames.push_back(member.qualifiedName);
+								}
+							}
+						}
+					}
+				}
+			}
 			if (!entry.diagnostic.empty()) m_diagnostics.push_back(entry.diagnostic);
 			m_imports.push_back(std::move(entry));
+		}
+
+		for (auto const& entry : m_imports)
+		{
+			if (!entry.resolved || entry.sourcePath.empty()) continue;
+			auto const imported = std::find_if(m_importedFiles.begin(), m_importedFiles.end(),
+				[&entry](ImportedFile const& file) { return file.target == entry.target; });
+			if (imported == m_importedFiles.end() || !imported->model) continue;
+			auto const resourcePackage = std::find_if(imported->model->m_elements.begin(), imported->model->m_elements.end(),
+				[&entry](ModelElement const& element)
+				{ return element.kind == ModelElementKind::Package && element.parentId.empty() && element.name == entry.target; });
+			if (resourcePackage != imported->model->m_elements.end() &&
+				std::none_of(m_elements.begin(), m_elements.end(), [&resourcePackage](ModelElement const& element)
+					{ return element.id == resourcePackage->id; }))
+			{
+				auto projectedRoot = *resourcePackage;
+				if (projectedRoot.sourcePath.empty()) projectedRoot.sourcePath = imported->path;
+				projectedRoot.parentId = entry.ownerId;
+				m_elements.push_back(std::move(projectedRoot));
+			}
+			std::vector<std::wstring> pending = entry.resolvedIds;
+			while (!pending.empty())
+			{
+				auto const id = std::move(pending.back());
+				pending.pop_back();
+				auto const source = std::find_if(imported->model->m_elements.begin(), imported->model->m_elements.end(),
+					[&id](ModelElement const& element) { return element.id == id; });
+				if (source == imported->model->m_elements.end()) continue;
+				if (std::any_of(m_elements.begin(), m_elements.end(), [&id](ModelElement const& element) { return element.id == id; }))
+				{
+					m_diagnostics.push_back(L"Ambiguous element identity in imported file: " + id);
+					continue;
+				}
+				auto projected = *source;
+				if (projected.sourcePath.empty()) projected.sourcePath = imported->path;
+				projected.parentId = source->parentId;
+				for (auto const& child : imported->model->m_elements)
+					if (child.parentId == source->id) pending.push_back(child.id);
+				m_elements.push_back(std::move(projected));
+			}
 		}
 
 		auto rootPackage = std::find_if(packages.begin(), packages.end(), [&packages](Scope const& scope)

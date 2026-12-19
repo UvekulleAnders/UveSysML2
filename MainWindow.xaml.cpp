@@ -3,6 +3,8 @@
 #include "ModelEditCommands.h"
 #include "UveVersion.h"
 #include "ViewpointRules.h"
+#include "RecentProjects.h"
+#include "ProjectWorkspace.h"
 #include <commdlg.h>
 #include <shobjidl.h>
 #include <winrt/Microsoft.UI.Input.h>
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cwctype>
 #include <functional>
 #include <unordered_map>
 #include <vector>
@@ -44,6 +47,8 @@ namespace
         case uve::ModelElementKind::PortUsage: return L"Port Usage";
         case uve::ModelElementKind::InterfaceDefinition: return L"Interface Definition";
         case uve::ModelElementKind::InterfaceUsage: return L"Interface Usage";
+        case uve::ModelElementKind::RequirementDefinition: return L"Requirement Definition";
+        case uve::ModelElementKind::RequirementUsage: return L"Requirement";
         case uve::ModelElementKind::ViewpointDefinition: return L"Viewpoint Definition";
         case uve::ModelElementKind::ViewDefinition: return L"View Definition";
         case uve::ModelElementKind::ViewUsage: return L"View";
@@ -89,7 +94,7 @@ namespace
         bool const usage = kind == uve::ModelElementKind::PartUsage ||
             kind == uve::ModelElementKind::ActionUsage || kind == uve::ModelElementKind::ViewUsage ||
             kind == uve::ModelElementKind::ActionParameter || kind == uve::ModelElementKind::PortUsage ||
-            kind == uve::ModelElementKind::InterfaceUsage;
+            kind == uve::ModelElementKind::InterfaceUsage || kind == uve::ModelElementKind::RequirementUsage;
         Border outline;
         outline.Margin(Thickness{ 1, 1, 1, 1 });
         bindForeground(outline, Border::BorderBrushProperty());
@@ -109,6 +114,8 @@ namespace
         case uve::ModelElementKind::PortUsage: symbol.Text(L"Pt"); break;
         case uve::ModelElementKind::InterfaceDefinition:
         case uve::ModelElementKind::InterfaceUsage: symbol.Text(L"If"); break;
+        case uve::ModelElementKind::RequirementDefinition:
+        case uve::ModelElementKind::RequirementUsage: symbol.Text(L"R"); break;
         case uve::ModelElementKind::ViewpointDefinition: symbol.Text(L"Vp"); break;
         case uve::ModelElementKind::ViewDefinition:
         case uve::ModelElementKind::ViewUsage: symbol.Text(L"V"); break;
@@ -125,7 +132,14 @@ namespace
     Grid ExplorerHeader(uve::ModelElement const& element)
     {
         TextBlock label;
-        label.Text(hstring{ element.name });
+        auto labelText = element.name;
+        if (element.kind == uve::ModelElementKind::RequirementDefinition || element.kind == uve::ModelElementKind::RequirementUsage)
+        {
+            auto const identifier = std::find_if(element.properties.begin(), element.properties.end(), [](uve::ModelProperty const& property)
+                { return property.key == L"identifier"; });
+            if (identifier != element.properties.end()) labelText = identifier->value + L" " + labelText;
+        }
+        label.Text(hstring{ labelText });
         label.TextWrapping(TextWrapping::Wrap);
         label.Margin(Thickness{ 6, 0, 0, 0 });
         Grid header;
@@ -170,31 +184,63 @@ namespace
         return { 255, 240, 240, 240 };
     }
 
-    bool ChooseOpenPath(std::filesystem::path& path)
+    bool ChooseOpenPath(std::filesystem::path& path, std::wstring& error)
     {
         std::array<wchar_t, 32768> fileName{};
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
-        dialog.lpstrFilter = L"SysML files (*.sysml)\0*.sysml\0All files (*.*)\0*.*\0\0";
+        dialog.lpstrFilter = L"Project files (*.uveproject.json;*.sysml)\0*.uveproject.json;*.sysml\0SysML files (*.sysml)\0*.sysml\0All files (*.*)\0*.*\0\0";
         dialog.lpstrFile = fileName.data();
         dialog.nMaxFile = static_cast<DWORD>(fileName.size());
         dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        if (!GetOpenFileNameW(&dialog)) return false;
+        if (!GetOpenFileNameW(&dialog))
+        {
+            auto const dialogError = CommDlgExtendedError();
+            if (dialogError) error = L"Could not open the project file picker (error " + std::to_wstring(dialogError) + L").";
+            return false;
+        }
         path = std::filesystem::path(fileName.data());
         return true;
     }
 
-    bool ChooseProjectDirectory(std::filesystem::path& path)
+    bool ChooseProjectDirectory(std::filesystem::path& path, std::wstring& error)
     {
         winrt::com_ptr<IFileOpenDialog> dialog;
-        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put())))) return false;
+        auto result = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
+        if (FAILED(result))
+        {
+            error = L"Could not create the project folder picker (error " + std::to_wstring(static_cast<unsigned long>(result)) + L").";
+            return false;
+        }
         FILEOPENDIALOGOPTIONS options{};
-        if (FAILED(dialog->GetOptions(&options)) || FAILED(dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST))) return false;
-        if (FAILED(dialog->Show(nullptr))) return false;
+        result = dialog->GetOptions(&options);
+        if (SUCCEEDED(result)) result = dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST);
+        if (FAILED(result))
+        {
+            error = L"Could not configure the project folder picker (error " + std::to_wstring(static_cast<unsigned long>(result)) + L").";
+            return false;
+        }
+        result = dialog->Show(nullptr);
+        if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return false;
+        if (FAILED(result))
+        {
+            error = L"Could not display the project folder picker (error " + std::to_wstring(static_cast<unsigned long>(result)) + L").";
+            return false;
+        }
         winrt::com_ptr<IShellItem> item;
-        if (FAILED(dialog->GetResult(item.put()))) return false;
+        result = dialog->GetResult(item.put());
+        if (FAILED(result))
+        {
+            error = L"Could not read the selected project folder (error " + std::to_wstring(static_cast<unsigned long>(result)) + L").";
+            return false;
+        }
         PWSTR folder{};
-        if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &folder))) return false;
+        result = item->GetDisplayName(SIGDN_FILESYSPATH, &folder);
+        if (FAILED(result))
+        {
+            error = L"Could not read the selected project folder path (error " + std::to_wstring(static_cast<unsigned long>(result)) + L").";
+            return false;
+        }
         path = folder;
         CoTaskMemFree(folder);
         return true;
@@ -251,6 +297,11 @@ namespace winrt::UveSysML2::implementation
         ViewpointSelector().SelectedIndex(0);
         m_model.NewModel();
         m_viewsModel.NewModel();
+        std::wstring recentError;
+        if (!m_recentProjects.Load(uve::RecentProjects::DefaultPath(), recentError))
+            SetStatus(L"Recent projects could not be loaded: " + recentError);
+        RefreshProjectSelectionView();
+        RefreshRecentProjectsMenu();
         ConfigureDockPanelDrag(ToolboxTitleBar(), L"toolbox");
         ConfigureDockPanelDrag(PropertiesTitleBar(), L"properties");
         uint32_t panelIndex{};
@@ -258,6 +309,81 @@ namespace winrt::UveSysML2::implementation
         if (DockRoot().Children().IndexOf(PropertiesPanel(), panelIndex)) DockRoot().Children().RemoveAt(panelIndex);
         RefreshDockLayout();
         RenderModel();
+    }
+
+    void MainWindow::RefreshProjectSelectionView()
+    {
+        RecentProjectsList().Children().Clear();
+        for (auto const& project : m_recentProjects.Items())
+        {
+            StackPanel row;
+            row.Spacing(2);
+            TextBlock name;
+            name.Text(project.name);
+            name.FontWeight(Microsoft::UI::Text::FontWeights::SemiBold());
+            TextBlock location;
+            location.Text(project.location.wstring());
+            location.Foreground(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 102, 102, 102)));
+            location.TextWrapping(TextWrapping::Wrap);
+            Button open;
+            open.Content(box_value(L"Open"));
+            open.Tag(box_value(project.location.wstring()));
+            open.Click({ this, &MainWindow::OnRecentProjectClicked });
+            row.Children().Append(name);
+            row.Children().Append(location);
+            row.Children().Append(open);
+            RecentProjectsList().Children().Append(row);
+        }
+        NoRecentProjectsText().Visibility(m_recentProjects.Items().empty() ? Visibility::Visible : Visibility::Collapsed);
+        ProjectSelectionView().Visibility(m_model.Path().empty() ? Visibility::Visible : Visibility::Collapsed);
+    }
+
+    void MainWindow::RefreshRecentProjectsMenu()
+    {
+        RecentProjectsMenu().Items().Clear();
+        for (auto const& project : m_recentProjects.Items())
+        {
+            MenuFlyoutItem item;
+            item.Text(project.name + L" — " + project.location.wstring());
+            item.Tag(box_value(project.location.wstring()));
+            item.Click({ this, &MainWindow::OnRecentProjectClicked });
+            RecentProjectsMenu().Items().Append(item);
+        }
+        RecentProjectsMenu().IsEnabled(!m_recentProjects.Items().empty());
+    }
+
+    bool MainWindow::RememberRecentProject(std::filesystem::path const& path)
+    {
+        auto updatedProjects = m_recentProjects;
+        updatedProjects.Add(path.stem().wstring(), path);
+        std::wstring error;
+        if (!updatedProjects.Save(uve::RecentProjects::DefaultPath(), error))
+        {
+            SetStatus(L"Project saved, but it could not be added to the recent-project list: " + error);
+            return false;
+        }
+        m_recentProjects = std::move(updatedProjects);
+        RefreshProjectSelectionView();
+        RefreshRecentProjectsMenu();
+        return true;
+    }
+
+    void MainWindow::OnInitialViewNewClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        ShowNewDialog(true);
+    }
+
+    void MainWindow::OnInitialViewOpenClicked(IInspectable const&, RoutedEventArgs const&)
+    {
+        OnOpenClicked(IInspectable{ nullptr }, RoutedEventArgs{});
+    }
+
+    void MainWindow::OnRecentProjectClicked(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        auto control = sender.as<FrameworkElement>();
+        if (!control.Tag()) return;
+        auto const location = std::wstring(unbox_value<hstring>(control.Tag()).c_str());
+        OpenProject(std::filesystem::path(location));
     }
 
     void MainWindow::ConfigureDragSource(UIElement const& source, std::wstring const& kind, std::wstring const& id)
@@ -353,6 +479,11 @@ namespace winrt::UveSysML2::implementation
 
     void MainWindow::OnNewClicked(IInspectable const&, RoutedEventArgs const&)
     {
+        ShowNewDialog(false);
+    }
+
+    void MainWindow::ShowNewDialog(bool createProjectByDefault)
+    {
         ContentDialog dialog;
         dialog.XamlRoot(Content().as<FrameworkElement>().XamlRoot());
         dialog.Title(box_value(L"Create new"));
@@ -362,9 +493,10 @@ namespace winrt::UveSysML2::implementation
 
         RadioButton newFile;
         newFile.Content(box_value(L"SysML file — create a blank model and choose its path when saving."));
-        newFile.IsChecked(true);
+        newFile.IsChecked(!createProjectByDefault);
         RadioButton newProject;
         newProject.Content(box_value(L"Model project — choose a project folder and main SysML filename."));
+        newProject.IsChecked(createProjectByDefault);
         StackPanel choices;
         choices.Spacing(12.0);
         choices.Children().Append(newFile);
@@ -377,7 +509,15 @@ namespace winrt::UveSysML2::implementation
             if (completed.GetResults() != ContentDialogResult::Primary) return;
             auto const createProject = newProject.IsChecked().Value();
             std::filesystem::path projectDirectory;
-            if (createProject && !ChooseProjectDirectory(projectDirectory)) return;
+            if (createProject)
+            {
+                std::wstring error;
+                if (!ChooseProjectDirectory(projectDirectory, error))
+                {
+                    if (!error.empty()) SetStatus(error);
+                    return;
+                }
+            }
             if (createProject)
             {
                 ContentDialog fileNameDialog;
@@ -407,13 +547,18 @@ namespace winrt::UveSysML2::implementation
                         return;
                     }
                     if (fileName.extension().empty()) fileName.replace_extension(L".sysml");
-                    auto const createdDirectory = projectDirectory / fileName.stem();
-                    std::error_code fileError;
-                    if (!std::filesystem::create_directory(createdDirectory, fileError))
+                    else
                     {
-                        SetStatus(fileError ? L"Could not create project directory." : L"A project directory with that name already exists.");
-                        return;
+                        auto extension = fileName.extension().wstring();
+                        std::transform(extension.begin(), extension.end(), extension.begin(), towlower);
+                        if (extension != L".sysml")
+                        {
+                            SetStatus(L"The main model filename must use the .sysml extension.");
+                            return;
+                        }
+                        fileName.replace_extension(L".sysml");
                     }
+                    auto const createdDirectory = projectDirectory / fileName.stem();
                     CreateProjectFiles(createdDirectory / fileName);
                 });
                 return;
@@ -425,32 +570,58 @@ namespace winrt::UveSysML2::implementation
     void MainWindow::CreateProjectFiles(std::filesystem::path const& path)
     {
         auto const createProject = !path.empty();
+        if (!createProject)
+        {
+            m_model.NewModel();
+            m_viewsModel.NewModel();
+            m_layout.Clear();
+            m_selectedElementId.clear();
+            m_isDirty = false;
+            m_resetExplorerExpansion = true;
+            RenderModel();
+            SetStatus(L"New SysML model created. Choose Save As to set its file path and name.");
+            return;
+        }
 
-        m_model.NewModel();
-        m_viewsModel.NewModel();
+        std::wstring error;
+        std::filesystem::path createdMainPath;
+        if (!uve::CreateNewProjectWorkspace(path.parent_path(), path.stem().wstring(), createdMainPath, error))
+        {
+            SetStatus(error);
+            return;
+        }
+        if (createdMainPath != path)
+        {
+            SetStatus(L"New project files were created at an unexpected path: " + createdMainPath.wstring());
+            return;
+        }
+        uve::SysMLModel loadedModel;
+        if (!loadedModel.Open(path, error))
+        {
+            SetStatus(L"Project files were created, but the project model could not be loaded: " + error);
+            return;
+        }
+        uve::SysMLModel loadedViewsModel;
+        if (!loadedViewsModel.Open(ViewsAndViewpointsPath(path), error))
+        {
+            SetStatus(L"Project files were created, but the views file could not be loaded: " + error);
+            return;
+        }
+        uve::ViewLayout loadedLayout;
+        if (!loadedLayout.Load(path, error))
+        {
+            SetStatus(L"Project files were created, but the view layout could not be loaded: " + error);
+            return;
+        }
+        m_model = std::move(loadedModel);
+        m_viewsModel = std::move(loadedViewsModel);
+        m_layout = std::move(loadedLayout);
         m_resetExplorerExpansion = true;
-        m_layout.Clear();
         m_selectedElementId.clear();
         m_isDirty = false;
-        if (createProject)
-        {
-            std::wstring error;
-            if (!m_model.Save(path, error))
-            {
-                SetStatus(error);
-                return;
-            }
-            if (!m_viewsModel.Save(ViewsAndViewpointsPath(path), error))
-            {
-                SetStatus(L"Main model created, but the views companion could not be saved: " + error);
-                return;
-            }
-            if (!m_layout.Save(path, error))
-                SetStatus(L"Model created, but its view layout could not be saved: " + error);
-        }
+        bool const recentSaved = RememberRecentProject(path);
         RenderModel();
-        SetStatus(createProject ? L"New model project created at " + path.wstring() :
-            L"New SysML model created. Choose Save As to set its file path and name.");
+        if (recentSaved) SetStatus(L"New model project created at " + path.wstring());
     }
 
     void MainWindow::OnAddPackageClicked(IInspectable const&, RoutedEventArgs const&)
@@ -658,13 +829,35 @@ namespace winrt::UveSysML2::implementation
     void MainWindow::OnOpenClicked(IInspectable const&, RoutedEventArgs const&)
     {
         std::filesystem::path path;
-        if (!ChooseOpenPath(path)) return;
+        std::wstring error;
+        if (!ChooseOpenPath(path, error))
+        {
+            if (!error.empty()) SetStatus(error);
+            return;
+        }
+        OpenProject(path);
+    }
+
+    bool MainWindow::OpenProject(std::filesystem::path const& selectedPath)
+    {
+        auto path = selectedPath;
+        if (path.filename() == L".uveproject.json")
+        {
+            uve::ProjectWorkspaceMetadata metadata;
+            std::wstring metadataError;
+            if (!metadata.Load(path.parent_path(), metadataError))
+            {
+                SetStatus(metadataError);
+                return false;
+            }
+            path = metadata.MainModelPath(path.parent_path());
+        }
         uve::SysMLModel loadedModel;
         std::wstring error;
         if (!loadedModel.Open(path, error))
         {
             SetStatus(error);
-            return;
+            return false;
         }
         uve::SysMLModel loadedViewsModel;
         loadedViewsModel.NewModel();
@@ -672,8 +865,8 @@ namespace winrt::UveSysML2::implementation
         bool const companionExists = std::filesystem::exists(companionPath);
         if (companionExists && !loadedViewsModel.Open(companionPath, error))
         {
-            SetStatus(L"Main model opened, but its views companion could not be opened: " + error);
-            return;
+            SetStatus(L"Could not open the project views companion: " + error);
+            return false;
         }
         if (!companionExists)
         {
@@ -683,13 +876,13 @@ namespace winrt::UveSysML2::implementation
             if (rootPackage != loadedModel.Elements().end() &&
                 !loadedViewsModel.EnsurePackagePath(rootPackage->qualifiedName, companionRootId, error))
             {
-                SetStatus(L"Main model opened, but its views companion could not be initialized: " + error);
-                return;
+                SetStatus(L"Could not initialize the project views companion: " + error);
+                return false;
             }
             if (!loadedViewsModel.Save(companionPath, error))
             {
-                SetStatus(L"Main model opened, but its views companion could not be created: " + error);
-                return;
+                SetStatus(L"Could not create the project views companion: " + error);
+                return false;
             }
         }
         m_model = std::move(loadedModel);
@@ -765,6 +958,8 @@ namespace winrt::UveSysML2::implementation
             SetStatus(L"The saved active view is not present in this model; no view is selected.");
         }
         RenderModel();
+        RefreshProjectSelectionView();
+        return true;
     }
 
     void MainWindow::OnSaveClicked(IInspectable const&, RoutedEventArgs const&)
@@ -945,7 +1140,14 @@ namespace winrt::UveSysML2::implementation
             SetStatus(L"Model saved, but view layout could not be saved: " + error);
             return false;
         }
-        SetStatus(L"Saved " + path.filename().wstring() + L", ViewsAndViewpoints.sysml, and its view layout.");
+        uve::ProjectWorkspaceMetadata metadata;
+        if (!metadata.Save(path.parent_path(), path.stem().wstring(), path, error))
+        {
+            SetStatus(error);
+            return false;
+        }
+        bool const recentSaved = RememberRecentProject(path);
+        if (recentSaved) SetStatus(L"Saved " + path.filename().wstring() + L", ViewsAndViewpoints.sysml, and its view layout.");
         return true;
     }
 
@@ -1153,9 +1355,11 @@ namespace winrt::UveSysML2::implementation
                 auto detail = entry.diagnostic;
                 if (entry.resolved)
                 {
-                    detail = L"Members resolved in the open file:";
+                    detail = entry.sourcePath.empty() ? L"Members resolved in the open file:" :
+                        L"Members resolved in " + entry.sourcePath.wstring() + L":";
                     if (entry.resolvedIds.empty()) detail += L" (none)";
-                    for (auto const& id : entry.resolvedIds)
+                    for (auto const& name : entry.resolvedNames) detail += L"\n" + name;
+                    if (entry.sourcePath.empty()) for (auto const& id : entry.resolvedIds)
                     {
                         auto const member = std::find_if(m_model.Elements().begin(), m_model.Elements().end(), [&id](uve::ModelElement const& element) { return element.id == id; });
                         if (member != m_model.Elements().end()) detail += L"\n" + member->qualifiedName;

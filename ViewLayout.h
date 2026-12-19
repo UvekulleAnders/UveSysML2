@@ -20,6 +20,7 @@ namespace uve
 		bool Load(std::filesystem::path const& modelPath, std::wstring& error,
 			std::vector<std::pair<std::wstring, std::wstring>> const& legacyElementIds = {});
 		bool Save(std::filesystem::path const& modelPath, std::wstring& error) const;
+		bool SaveNew(std::filesystem::path const& modelPath, std::wstring& error) const;
 		void SetActiveView(std::wstring const& viewId);
 		std::wstring const& ActiveView() const noexcept;
 		ElementPosition Position(std::wstring const& elementId, std::size_t order) const;

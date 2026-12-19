@@ -18,9 +18,13 @@ if(BUILD_TESTING)
 		../SysMLWindowsServices.cpp
 		../ModelEditCommands.cpp
 		../ViewLayout.cpp
+		../RecentProjects.cpp
+		../ProjectWorkspace.cpp
 	)
 	target_compile_features(SysMLModelTests PRIVATE cxx_std_20)
-	target_compile_definitions(SysMLModelTests PRIVATE UNICODE _UNICODE UVESYSML2_MODEL_TESTS)
+	get_filename_component(UVESYSML2_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+	file(TO_CMAKE_PATH "${UVESYSML2_REPO_ROOT}" UVESYSML2_REPO_ROOT)
+	target_compile_definitions(SysMLModelTests PRIVATE UNICODE _UNICODE UVESYSML2_MODEL_TESTS UVESYSML2_REPO_ROOT="${UVESYSML2_REPO_ROOT}")
 	target_include_directories(SysMLModelTests PRIVATE ..)
 	target_link_libraries(SysMLModelTests PRIVATE SysMLCore windowsapp)
 	add_test(NAME SysMLModelTests COMMAND SysMLModelTests)
